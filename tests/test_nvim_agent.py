@@ -797,3 +797,21 @@ def test_mcp_quickfix_and_extmarks(tmp_path: Path) -> None:
             await sessions.aclose()
 
     asyncio.run(_run())
+
+
+def test_stale_nvim_env_falls_back_to_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sock_dir = tmp_path / "sockets"
+    sock_dir.mkdir()
+    live_sock = sock_dir / "nvim.3001.0"
+    proc = _spawn_listening_nvim(live_sock, tmp_path)
+    try:
+        # Simulate stale $NVIM inherited from an older closed Neovim session
+        monkeypatch.setenv("NVIM", str(tmp_path / "nvim.dead.0"))
+        monkeypatch.delenv("NVIM_AGENT_SOCKET", raising=False)
+
+        resolved = resolve_socket(search_dirs=[sock_dir], allow_headless=True)
+        assert resolved == str(live_sock)
+    finally:
+        _stop_proc(proc)

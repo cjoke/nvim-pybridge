@@ -324,10 +324,12 @@ class NvimAgent:
         *,
         owns_session: bool = True,
         socket_path: str | None = None,
+        is_embedded: bool = False,
     ) -> None:
         self._nvim = nvim
         self._owns_session = owns_session
         self._socket_path = socket_path
+        self._is_embedded = is_embedded
         self._closed = False
 
     @classmethod
@@ -377,7 +379,7 @@ class NvimAgent:
             argv.extend(["-u", "NONE", "--noplugin"])
         argv.extend(extra_args)
         nvim = pynvim.attach("child", argv=argv)
-        return cls(nvim, owns_session=True)
+        return cls(nvim, owns_session=True, is_embedded=True)
 
     @classmethod
     def from_nvim(cls, nvim: Nvim) -> NvimAgent:
@@ -560,6 +562,11 @@ class NvimAgent:
         """Close the underlying pynvim session if owned by this client."""
         if not self._closed and self._owns_session:
             self._closed = True
+            if self._is_embedded:
+                try:
+                    self._nvim.command("qa!")
+                except Exception:
+                    pass
             self._nvim.close()
 
     def __enter__(self) -> NvimAgent:

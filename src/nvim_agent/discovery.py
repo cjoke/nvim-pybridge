@@ -248,9 +248,13 @@ def resolve_socket(
        - Connects transparently if 1 instance exists, or if 1 uniquely matches `cwd`.
        - Raises `AmbiguousNvimInstanceError` instead of guessing across multiple matches.
     """
-    explicit = socket_path or os.environ.get("NVIM_AGENT_SOCKET") or os.environ.get("NVIM")
+    explicit = socket_path or os.environ.get("NVIM_AGENT_SOCKET")
     if explicit:
         return explicit
+
+    env_nvim = os.environ.get("NVIM")
+    if env_nvim and _probe_unix_socket(env_nvim):
+        return env_nvim
 
     all_instances = discover_instances(search_dirs=search_dirs, include_headless=True)
     ui_instances = [i for i in all_instances if i.has_ui]
