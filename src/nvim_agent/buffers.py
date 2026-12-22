@@ -146,6 +146,96 @@ return vim.diff(disk_text, buf_text, {
 })
 """
 
+_LUA_SET_EXTMARK = """
+local bufnr, ns_name, row, col, end_row, end_col, hl_group, virt_text, mark_id = ...
+local ns = vim.api.nvim_create_namespace(ns_name)
+local opts = {}
+if end_row ~= nil and end_row ~= vim.NIL then opts.end_row = end_row end
+if end_col ~= nil and end_col ~= vim.NIL then opts.end_col = end_col end
+if hl_group ~= nil and hl_group ~= vim.NIL and hl_group ~= "" then opts.hl_group = hl_group end
+if virt_text ~= nil and virt_text ~= vim.NIL then opts.virt_text = virt_text end
+if mark_id ~= nil and mark_id ~= vim.NIL then opts.id = mark_id end
+return vim.api.nvim_buf_set_extmark(bufnr, ns, row, col, opts)
+"""
+
+_LUA_GET_EXTMARKS = """
+local bufnr, ns_name, start_row, end_row = ...
+local ns = vim.api.nvim_create_namespace(ns_name)
+local start_pos = { start_row, 0 }
+local end_pos = end_row < 0 and -1 or { end_row, -1 }
+local marks = vim.api.nvim_buf_get_extmarks(bufnr, ns, start_pos, end_pos, { details = true })
+local out = {}
+for _, m in ipairs(marks) do
+  local details = m[4] or {}
+  out[#out + 1] = {
+    id = m[1],
+    row = m[2],
+    col = m[3],
+    end_row = details.end_row,
+    end_col = details.end_col,
+    hl_group = details.hl_group,
+    virt_text = details.virt_text,
+  }
+end
+return out
+"""
+
+_LUA_CLEAR_EXTMARKS = """
+local bufnr, ns_name, start_row, end_row = ...
+local ns = vim.api.nvim_create_namespace(ns_name)
+vim.api.nvim_buf_clear_namespace(bufnr, ns, start_row, end_row)
+"""
+
+_LUA_LSP_CLIENTS = """
+local bufnr = ...
+local out = {}
+for _, c in ipairs(vim.lsp.get_clients({ bufnr = bufnr })) do
+  out[#out + 1] = {
+    id = c.id,
+    name = c.name,
+    root_dir = c.config and c.config.root_dir or nil,
+  }
+end
+return out
+"""
+
+_LUA_LSP_REQUEST = """
+local bufnr, method, row, col, timeout_ms, extra_params = ...
+local clients = vim.lsp.get_clients({ bufnr = bufnr })
+if #clients == 0 then
+  return {}
+end
+local params = {
+  textDocument = vim.lsp.util.make_text_document_params(bufnr),
+  position = { line = row, character = col },
+}
+if extra_params ~= nil and extra_params ~= vim.NIL then
+  for k, v in pairs(extra_params) do
+    params[k] = v
+  end
+end
+local responses, err = vim.lsp.buf_request_sync(bufnr, method, params, timeout_ms)
+if err ~= nil then
+  error("LSP request '" .. method .. "' failed: " .. tostring(err))
+end
+local out = {}
+for client_id, resp in pairs(responses or {}) do
+  local client = vim.lsp.get_client_by_id(client_id)
+  out[#out + 1] = {
+    client_id = client_id,
+    client_name = client and client.name or tostring(client_id),
+    result = resp.result,
+    error = resp.err,
+  }
+end
+return out
+"""
+
+_LUA_URI_TO_FNAME = """
+local uri = ...
+return vim.uri_to_fname(uri)
+"""
+
 
 @dataclass(frozen=True)
 class BufferInfo:
@@ -194,6 +284,35 @@ class UndoInfo:
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable dictionary representation."""
         return asdict(self)
+
+
+@dataclass(frozen=True)
+class ExtmarkInfo:
+    """Snapshot of a Neovim extmark in a buffer."""
+
+    id: int
+    row: int
+    col: int
+    end_row: int | None = None
+    end_col: int | None = None
+    hl_group: str | None = None
+    virt_text: list[list[str]] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-serializable dictionary representation."""
+        return asdict(self)
+
+
+def _format_hover_contents(contents: Any) -> str:
+    """Extract readable text from an LSP Hover `contents` payload."""
+    if isinstance(contents, str):
+        return contents
+    if isinstance(contents, dict):
+        return str(contents.get("value", ""))
+    if isinstance(contents, list):
+        parts = [_format_hover_contents(item) for item in contents]
+        return "\n\n".join(p for p in parts if p)
+    return ""
 
 
 class BufferHandle:
@@ -386,6 +505,151 @@ class BufferHandle:
     def diff_with_disk(self, *, context: int = 3) -> str:
         """Compute unified diff between the file on disk and this live buffer."""
         return str(self._nvim.exec_lua(_LUA_DIFF_WITH_DISK, self.number, context))
+
+    def set_extmark(
+        self,
+        row: int,
+        col: int,
+        *,
+        namespace: str = "nvim_agent",
+        end_row: int | None = None,
+        end_col: int | None = None,
+        hl_group: str | None = None,
+        virt_text: Sequence[Sequence[str]] | None = None,
+        mark_id: int | None = None,
+    ) -> int:
+        """Place a highlight or virtual-text extmark in this buffer and return its ID."""
+        vt_payload = [list(chunk) for chunk in virt_text] if virt_text is not None else None
+        result = self._nvim.exec_lua(
+            _LUA_SET_EXTMARK,
+            self.number,
+            namespace,
+            row,
+            col,
+            end_row,
+            end_col,
+            hl_group,
+            vt_payload,
+            mark_id,
+        )
+        return int(result)
+
+    def get_extmarks(
+        self,
+        *,
+        namespace: str = "nvim_agent",
+        start_row: int = 0,
+        end_row: int = -1,
+    ) -> list[ExtmarkInfo]:
+        """List extmarks in `namespace` across 0-based rows `[start_row, end_row]`."""
+        rows = self._nvim.exec_lua(_LUA_GET_EXTMARKS, self.number, namespace, start_row, end_row)
+        return [ExtmarkInfo(**item) for item in rows]
+
+    def clear_extmarks(
+        self,
+        *,
+        namespace: str = "nvim_agent",
+        start_row: int = 0,
+        end_row: int = -1,
+    ) -> None:
+        """Clear extmarks in `namespace` across 0-based rows `[start_row, end_row]`."""
+        self._nvim.exec_lua(_LUA_CLEAR_EXTMARKS, self.number, namespace, start_row, end_row)
+
+    def lsp_clients(self) -> list[dict[str, Any]]:
+        """List LSP clients attached to this buffer."""
+        return list(self._nvim.exec_lua(_LUA_LSP_CLIENTS, self.number))
+
+    def lsp_request(
+        self,
+        method: str,
+        row: int,
+        col: int,
+        *,
+        timeout_ms: int = 3000,
+        extra_params: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Send a synchronous LSP request for `(row, col)` to all attached clients."""
+        rows = self._nvim.exec_lua(
+            _LUA_LSP_REQUEST,
+            self.number,
+            method,
+            row,
+            col,
+            timeout_ms,
+            extra_params,
+        )
+        return list(rows)
+
+    def _normalize_lsp_locations(self, responses: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        locations: list[dict[str, Any]] = []
+        for resp in responses:
+            res = resp.get("result")
+            if not res:
+                continue
+            items = res if isinstance(res, list) else [res]
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                uri = item.get("uri") or item.get("targetUri")
+                rng = item.get("range") or item.get("targetSelectionRange") or item.get("targetRange")
+                if not uri or not rng:
+                    continue
+                path = str(self._nvim.exec_lua(_LUA_URI_TO_FNAME, uri))
+                start = rng.get("start", {})
+                end = rng.get("end", {})
+                locations.append(
+                    {
+                        "client": resp.get("client_name"),
+                        "path": path,
+                        "start_row": int(start.get("line", 0)),
+                        "start_col": int(start.get("character", 0)),
+                        "end_row": int(end.get("line", 0)),
+                        "end_col": int(end.get("character", 0)),
+                    }
+                )
+        return locations
+
+    def lsp_hover(self, row: int, col: int, *, timeout_ms: int = 3000) -> list[dict[str, Any]]:
+        """Request `textDocument/hover` at 0-based `(row, col)` from attached LSP clients."""
+        responses = self.lsp_request("textDocument/hover", row, col, timeout_ms=timeout_ms)
+        out: list[dict[str, Any]] = []
+        for resp in responses:
+            res = resp.get("result")
+            if not isinstance(res, dict):
+                continue
+            text = _format_hover_contents(res.get("contents"))
+            if text:
+                out.append(
+                    {
+                        "client": resp.get("client_name"),
+                        "text": text,
+                        "range": res.get("range"),
+                    }
+                )
+        return out
+
+    def lsp_definition(self, row: int, col: int, *, timeout_ms: int = 3000) -> list[dict[str, Any]]:
+        """Request `textDocument/definition` at 0-based `(row, col)` from attached LSP clients."""
+        responses = self.lsp_request("textDocument/definition", row, col, timeout_ms=timeout_ms)
+        return self._normalize_lsp_locations(responses)
+
+    def lsp_references(
+        self,
+        row: int,
+        col: int,
+        *,
+        include_declaration: bool = True,
+        timeout_ms: int = 3000,
+    ) -> list[dict[str, Any]]:
+        """Request `textDocument/references` at 0-based `(row, col)` from attached LSP clients."""
+        responses = self.lsp_request(
+            "textDocument/references",
+            row,
+            col,
+            timeout_ms=timeout_ms,
+            extra_params={"context": {"includeDeclaration": include_declaration}},
+        )
+        return self._normalize_lsp_locations(responses)
 
     def save(self, path: str | None = None) -> None:
         """Write this buffer to disk (optionally to a new `path`)."""

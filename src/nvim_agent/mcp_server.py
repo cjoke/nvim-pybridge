@@ -12,6 +12,7 @@ from typing import Any, Callable, TypeVar
 from mcp.server import MCPServer
 
 from nvim_agent.client import NvimAgent
+from nvim_agent.discovery import discover_instances, inspect_socket
 
 T = TypeVar("T")
 
@@ -31,9 +32,13 @@ class _SessionManager:
         *,
         socket_path: str | None = None,
         embed: bool = False,
+        search_dirs: list[str] | None = None,
+        allow_headless: bool = False,
     ) -> None:
-        self._socket_path = socket_path
+        self._pinned_socket = socket_path
         self._embed = embed
+        self._search_dirs = search_dirs
+        self._allow_headless = allow_headless
         self._agent: NvimAgent | None = None
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pynvim")
 
@@ -48,7 +53,11 @@ class _SessionManager:
         if self._embed or os.environ.get("NVIM_AGENT_EMBED") == "1":
             self._agent = NvimAgent.embed()
         else:
-            self._agent = NvimAgent.from_socket(self._socket_path)
+            self._agent = NvimAgent.auto(
+                socket_path=self._pinned_socket,
+                search_dirs=self._search_dirs,
+                allow_headless=self._allow_headless,
+            )
         return self._agent
 
     def _close_agent_sync(self) -> None:
@@ -64,6 +73,47 @@ class _SessionManager:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._executor, lambda: fn(self._get_sync()))
 
+    async def run_raw(self, fn: Callable[[], T]) -> T:
+        """Execute a callable on the pynvim worker thread without auto-connecting."""
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._executor, fn)
+
+    def _list_instances_sync(self, *, include_headless: bool = False) -> list[dict[str, Any]]:
+        current_sock = self._agent.socket_path if self._agent is not None else None
+        instances = discover_instances(
+            search_dirs=self._search_dirs,
+            include_headless=include_headless,
+        )
+        out: list[dict[str, Any]] = []
+        for inst in instances:
+            item = inst.to_dict()
+            item["connected"] = bool(current_sock and os.path.realpath(inst.socket) == os.path.realpath(current_sock))
+            out.append(item)
+        return out
+
+    def _connect_instance_sync(self, socket: str | None = None) -> dict[str, Any]:
+        self._close_agent_sync()
+        self._embed = False
+        self._pinned_socket = socket
+        agent = self._get_sync()
+        sock = agent.socket_path
+        info = inspect_socket(sock) if sock else None
+        if info is not None:
+            result = info.to_dict()
+            result["connected"] = True
+            return result
+        return {
+            "socket": sock,
+            "connected": True,
+            "current_buffer": agent.current_buffer.name,
+        }
+
+    async def list_instances(self, *, include_headless: bool = False) -> list[dict[str, Any]]:
+        return await self.run_raw(lambda: self._list_instances_sync(include_headless=include_headless))
+
+    async def connect_instance(self, socket: str | None = None) -> dict[str, Any]:
+        return await self.run_raw(lambda: self._connect_instance_sync(socket))
+
     async def aclose(self) -> None:
         """Close the pynvim session and shut down the worker thread."""
         loop = asyncio.get_running_loop()
@@ -75,9 +125,16 @@ def create_server(
     *,
     socket_path: str | None = None,
     embed: bool = False,
+    search_dirs: list[str] | None = None,
+    allow_headless: bool = False,
 ) -> tuple[MCPServer, _SessionManager]:
     """Create an MCPServer exposing Neovim buffer operations."""
-    sessions = _SessionManager(socket_path=socket_path, embed=embed)
+    sessions = _SessionManager(
+        socket_path=socket_path,
+        embed=embed,
+        search_dirs=search_dirs,
+        allow_headless=allow_headless,
+    )
 
     @asynccontextmanager
     async def lifespan(_server: MCPServer):
@@ -90,6 +147,8 @@ def create_server(
         name="nvim-agent",
         instructions=(
             "Tools for inspecting and editing live Neovim buffers via pynvim. "
+            "Auto-discovers your running Neovim when no socket is pinned; if multiple "
+            "instances are open, use `list_instances` and `connect_instance`. "
             "Prefer `set_buffer_text` for surgical word/character edits, "
             "`read_buffer_lines` with explicit slices on large buffers, "
             "`treesitter_query` for structural code inspection, and "
@@ -99,11 +158,33 @@ def create_server(
     )
 
     @mcp.tool()
+    async def list_instances(include_headless: bool = False) -> list[dict[str, Any]]:
+        """List live Neovim instances on this machine (socket, pid, cwd, has_ui, buffers)."""
+        return await sessions.list_instances(include_headless=include_headless)
+
+    @mcp.tool()
+    async def connect_instance(socket: str | None = None) -> dict[str, Any]:
+        """Connect and pin to a specific Neovim socket (or pass null to re-run auto-discovery)."""
+        return await sessions.connect_instance(socket)
+
+    @mcp.tool()
     async def list_buffers(listed_only: bool = True) -> list[dict[str, Any]]:
         """List open Neovim buffers with number, path, filetype, line_count, and modified flag."""
         return await sessions.run(
             lambda a: [info.to_dict() for info in a.buffers(listed_only=listed_only)]
         )
+
+    @mcp.tool()
+    async def list_windows(all_tabpages: bool = False) -> list[dict[str, Any]]:
+        """List visible Neovim windows (buffer, buftype, filetype, cursor row/col, floating flag)."""
+        return await sessions.run(
+            lambda a: [w.to_dict() for w in a.windows(all_tabpages=all_tabpages)]
+        )
+
+    @mcp.tool()
+    async def get_active_editor() -> dict[str, Any]:
+        """Return the active normal editor window/buffer, skipping `:terminal` and floating windows."""
+        return await sessions.run(lambda a: a.active_editor_window().to_dict())
 
     @mcp.tool()
     async def get_cursor_context() -> dict[str, Any]:
@@ -336,6 +417,133 @@ def create_server(
     async def get_diagnostics(buffer: int | str | None = None) -> list[dict[str, Any]]:
         """Get Neovim diagnostics (LSP/linters) for one buffer or all buffers."""
         return await sessions.run(lambda a: a.diagnostics(buffer))
+
+    @mcp.tool()
+    async def get_quickfix() -> dict[str, Any]:
+        """Read Neovim's quickfix list title and items."""
+        def _op(a: NvimAgent) -> dict[str, Any]:
+            qf = a.get_quickfix()
+            return {
+                "title": qf["title"],
+                "items": [item.to_dict() for item in qf["items"]],
+            }
+
+        return await sessions.run(_op)
+
+    @mcp.tool()
+    async def set_quickfix(
+        items: list[dict[str, Any]],
+        title: str = "nvim-agent",
+        action: str = "r",
+    ) -> dict[str, Any]:
+        """Populate Neovim's quickfix list (`action`: `'r'` replace, `'a'` append, `' '` new)."""
+        count = await sessions.run(lambda a: a.set_quickfix(items, title=title, action=action))
+        return {"title": title, "count": count}
+
+    @mcp.tool()
+    async def set_extmark(
+        row: int,
+        col: int,
+        buffer: int | str | None = None,
+        namespace: str = "nvim_agent",
+        end_row: int | None = None,
+        end_col: int | None = None,
+        hl_group: str | None = None,
+        virt_text: list[list[str]] | None = None,
+        mark_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Place a highlight or virtual-text extmark in a buffer and return its ID."""
+        def _op(a: NvimAgent) -> dict[str, Any]:
+            handle = a.buffer(buffer)
+            ext_id = handle.set_extmark(
+                row,
+                col,
+                namespace=namespace,
+                end_row=end_row,
+                end_col=end_col,
+                hl_group=hl_group,
+                virt_text=virt_text,
+                mark_id=mark_id,
+            )
+            return {"buffer": handle.number, "namespace": namespace, "id": ext_id}
+
+        return await sessions.run(_op)
+
+    @mcp.tool()
+    async def get_extmarks(
+        buffer: int | str | None = None,
+        namespace: str = "nvim_agent",
+        start_row: int = 0,
+        end_row: int = -1,
+    ) -> list[dict[str, Any]]:
+        """List extmarks in `namespace` across 0-based rows `[start_row, end_row]`."""
+        return await sessions.run(
+            lambda a: [
+                m.to_dict()
+                for m in a.buffer(buffer).get_extmarks(
+                    namespace=namespace,
+                    start_row=start_row,
+                    end_row=end_row,
+                )
+            ]
+        )
+
+    @mcp.tool()
+    async def clear_extmarks(
+        buffer: int | str | None = None,
+        namespace: str = "nvim_agent",
+        start_row: int = 0,
+        end_row: int = -1,
+    ) -> dict[str, Any]:
+        """Clear extmarks in `namespace` across 0-based rows `[start_row, end_row]`."""
+        def _op(a: NvimAgent) -> dict[str, Any]:
+            handle = a.buffer(buffer)
+            handle.clear_extmarks(namespace=namespace, start_row=start_row, end_row=end_row)
+            return {"buffer": handle.number, "namespace": namespace, "cleared": True}
+
+        return await sessions.run(_op)
+
+    @mcp.tool()
+    async def lsp_hover(
+        row: int,
+        col: int,
+        buffer: int | str | None = None,
+        timeout_ms: int = 3000,
+    ) -> list[dict[str, Any]]:
+        """Query attached LSP clients for `textDocument/hover` at 0-based `(row, col)`."""
+        return await sessions.run(
+            lambda a: a.buffer(buffer).lsp_hover(row, col, timeout_ms=timeout_ms)
+        )
+
+    @mcp.tool()
+    async def lsp_definition(
+        row: int,
+        col: int,
+        buffer: int | str | None = None,
+        timeout_ms: int = 3000,
+    ) -> list[dict[str, Any]]:
+        """Query attached LSP clients for `textDocument/definition` at 0-based `(row, col)`."""
+        return await sessions.run(
+            lambda a: a.buffer(buffer).lsp_definition(row, col, timeout_ms=timeout_ms)
+        )
+
+    @mcp.tool()
+    async def lsp_references(
+        row: int,
+        col: int,
+        buffer: int | str | None = None,
+        include_declaration: bool = True,
+        timeout_ms: int = 3000,
+    ) -> list[dict[str, Any]]:
+        """Query attached LSP clients for `textDocument/references` at 0-based `(row, col)`."""
+        return await sessions.run(
+            lambda a: a.buffer(buffer).lsp_references(
+                row,
+                col,
+                include_declaration=include_declaration,
+                timeout_ms=timeout_ms,
+            )
+        )
 
     @mcp.tool()
     async def exec_lua(code: str, args: list[Any] | None = None) -> Any:

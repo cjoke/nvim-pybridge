@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -11,7 +12,13 @@ from typing import Any
 
 import pytest
 
-from nvim_agent import NvimAgent
+from nvim_agent import (
+    AmbiguousNvimInstanceError,
+    NvimAgent,
+    NvimDiscoveryError,
+    discover_instances,
+    resolve_socket,
+)
 from nvim_agent.mcp_server import create_server
 
 
@@ -287,7 +294,11 @@ def test_mcp_server_tools(tmp_path: Path) -> None:
             tools = await server.list_tools()
             tool_names = {t.name for t in tools}
             expected = {
+                "list_instances",
+                "connect_instance",
                 "list_buffers",
+                "list_windows",
+                "get_active_editor",
                 "get_cursor_context",
                 "get_visual_selection",
                 "read_buffer_lines",
@@ -308,6 +319,14 @@ def test_mcp_server_tools(tmp_path: Path) -> None:
                 "open_file",
                 "save_buffer",
                 "get_diagnostics",
+                "get_quickfix",
+                "set_quickfix",
+                "set_extmark",
+                "get_extmarks",
+                "clear_extmarks",
+                "lsp_hover",
+                "lsp_definition",
+                "lsp_references",
                 "exec_lua",
             }
             assert expected.issubset(tool_names)
@@ -373,6 +392,407 @@ def test_mcp_server_tools(tmp_path: Path) -> None:
                 )
             )
             assert lua_res == 42
+        finally:
+            await sessions.aclose()
+
+    asyncio.run(_run())
+
+
+def _spawn_listening_nvim(sock: Path, cwd: Path) -> subprocess.Popen[bytes]:
+    proc = subprocess.Popen(
+        ["nvim", "--headless", "-u", "NONE", "--noplugin", "--listen", str(sock)],
+        cwd=str(cwd),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    deadline = time.monotonic() + 5.0
+    while not sock.exists():
+        if time.monotonic() > deadline:
+            proc.kill()
+            pytest.fail(f"Timed out waiting for Neovim socket {sock}")
+        time.sleep(0.05)
+    return proc
+
+
+def _stop_proc(proc: subprocess.Popen[bytes]) -> None:
+    proc.terminate()
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
+def test_discovery_ignores_stale_sockets_and_disambiguates_by_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("NVIM", raising=False)
+    monkeypatch.delenv("NVIM_AGENT_SOCKET", raising=False)
+
+    sock_dir = tmp_path / "sockets"
+    dir_a = tmp_path / "proj_a"
+    dir_b = tmp_path / "proj_b"
+    dir_other = tmp_path / "other"
+    for d in (sock_dir, dir_a, dir_b, dir_other):
+        d.mkdir()
+
+    # Create a stale (unbound/closed) Unix socket file
+    stale_sock = sock_dir / "nvim.999999.0"
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.bind(str(stale_sock))
+    s.close()
+
+    sock_a = sock_dir / "nvim.1001.0"
+    sock_b = sock_dir / "nvim.1002.0"
+    proc_a = _spawn_listening_nvim(sock_a, dir_a)
+    proc_b = _spawn_listening_nvim(sock_b, dir_b)
+    try:
+        found = discover_instances(search_dirs=[sock_dir], include_headless=True)
+        assert {i.socket for i in found} == {str(sock_a), str(sock_b)}
+
+        # Without allow_headless, headless test instances are ignored safely
+        with pytest.raises(NvimDiscoveryError):
+            resolve_socket(search_dirs=[sock_dir], allow_headless=False)
+
+        # CWD disambiguation picks the exact matching project instance
+        assert (
+            resolve_socket(cwd=str(dir_a), search_dirs=[sock_dir], allow_headless=True)
+            == str(sock_a)
+        )
+        assert (
+            resolve_socket(cwd=str(dir_b), search_dirs=[sock_dir], allow_headless=True)
+            == str(sock_b)
+        )
+
+        # Unrelated CWD refuses to guess silently
+        with pytest.raises(AmbiguousNvimInstanceError) as exc_info:
+            resolve_socket(cwd=str(dir_other), search_dirs=[sock_dir], allow_headless=True)
+        assert len(exc_info.value.instances) == 2
+
+        # NvimAgent.auto connects cleanly using CWD match
+        with NvimAgent.auto(cwd=str(dir_a), search_dirs=[sock_dir], allow_headless=True) as agent:
+            assert agent.socket_path == str(sock_a)
+            assert Path(agent.eval("getcwd()")).resolve() == dir_a.resolve()
+    finally:
+        _stop_proc(proc_a)
+        _stop_proc(proc_b)
+
+
+def test_mcp_list_and_connect_instances(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("NVIM", raising=False)
+    monkeypatch.delenv("NVIM_AGENT_SOCKET", raising=False)
+
+    sock_dir = tmp_path / "sockets"
+    dir_a = tmp_path / "a"
+    dir_b = tmp_path / "b"
+    for d in (sock_dir, dir_a, dir_b):
+        d.mkdir()
+
+    sock_a = sock_dir / "nvim.2001.0"
+    sock_b = sock_dir / "nvim.2002.0"
+    proc_a = _spawn_listening_nvim(sock_a, dir_a)
+    proc_b = _spawn_listening_nvim(sock_b, dir_b)
+
+    async def _run() -> None:
+        server, sessions = create_server(
+            search_dirs=[str(sock_dir)],
+            allow_headless=True,
+        )
+        try:
+            listed = _extract_mcp_result(
+                await server.call_tool("list_instances", {"include_headless": True})
+            )
+            assert {item["socket"] for item in listed} == {str(sock_a), str(sock_b)}
+
+            # Pin to instance A and edit its buffer
+            conn_a = _extract_mcp_result(
+                await server.call_tool("connect_instance", {"socket": str(sock_a)})
+            )
+            assert conn_a["socket"] == str(sock_a)
+            assert conn_a["connected"] is True
+
+            await server.call_tool(
+                "replace_buffer_lines",
+                {"start": 0, "end": 1, "lines": ["in instance A"]},
+            )
+
+            # Switch to instance B and verify buffer isolation
+            conn_b = _extract_mcp_result(
+                await server.call_tool("connect_instance", {"socket": str(sock_b)})
+            )
+            assert conn_b["socket"] == str(sock_b)
+
+            read_b = _extract_mcp_result(await server.call_tool("read_buffer_lines", {}))
+            assert read_b["lines"] == [""]
+
+            # Switch back to A and confirm our edit is still there
+            await server.call_tool("connect_instance", {"socket": str(sock_a)})
+            read_a = _extract_mcp_result(await server.call_tool("read_buffer_lines", {}))
+            assert read_a["lines"] == ["in instance A"]
+        finally:
+            await sessions.aclose()
+
+    try:
+        asyncio.run(_run())
+    finally:
+        _stop_proc(proc_a)
+        _stop_proc(proc_b)
+
+
+def test_windows_and_active_editor_skips_non_editor_splits(tmp_path: Path) -> None:
+    code_a = tmp_path / "alpha.py"
+    code_b = tmp_path / "beta.py"
+    code_a.write_text("x = 1\ny = 2\n", encoding="utf-8")
+    code_b.write_text("def main():\n    return 42\n", encoding="utf-8")
+
+    with NvimAgent.embed() as agent:
+        buf_a = agent.open_file(str(code_a))
+        agent.command("vsplit")
+        buf_b = agent.open_file(str(code_b))
+        agent.raw.current.window.cursor = (2, 4)
+
+        # Open a non-editor split (simulating a :terminal / scratch pane) from buf_b
+        agent.command("vnew")
+        agent.exec_lua('vim.bo.buftype = "nofile"')
+        agent.current_buffer.replace_lines(0, 1, ["terminal output"])
+
+        wins = agent.windows()
+        assert len(wins) == 3
+        assert sum(1 for w in wins if w.is_current) == 1
+
+        # Current buffer is the nofile pane, but active_editor_window jumps back to buf_b (winnr('#'))!
+        assert agent.current_buffer.number not in (buf_a.number, buf_b.number)
+        active = agent.active_editor_window()
+        assert active.buffer_number == buf_b.number
+        assert active.row == 1
+        assert active.col == 4
+        assert active.line == "    return 42"
+        assert active.buftype == ""
+        assert active.is_floating is False
+        assert agent.active_editor_buffer().number == buf_b.number
+
+
+def test_mcp_windows_and_active_editor(tmp_path: Path) -> None:
+    sample = tmp_path / "script.py"
+    sample.write_text("print('hi')\n", encoding="utf-8")
+
+    async def _run() -> None:
+        server, sessions = create_server(embed=True)
+        try:
+            opened = _extract_mcp_result(
+                await server.call_tool("open_file", {"path": str(sample)})
+            )
+            # Open a scratch non-editor split so current window is no longer script.py
+            await server.call_tool(
+                "exec_lua",
+                {"code": 'vim.cmd("vnew"); vim.bo.buftype = "nofile"'},
+            )
+
+            wins = _extract_mcp_result(await server.call_tool("list_windows", {}))
+            assert len(wins) == 2
+
+            active = _extract_mcp_result(await server.call_tool("get_active_editor", {}))
+            assert active["buffer_number"] == opened["number"]
+            assert active["line"] == "print('hi')"
+        finally:
+            await sessions.aclose()
+
+    asyncio.run(_run())
+
+
+def test_quickfix_and_extmarks(tmp_path: Path) -> None:
+    sample = tmp_path / "notes.py"
+    sample.write_text("alpha = 1\nbeta = 2\n", encoding="utf-8")
+
+    with NvimAgent.embed() as agent:
+        buf = agent.open_file(str(sample))
+
+        # Quickfix write & read
+        count = agent.set_quickfix(
+            [
+                {"filename": str(sample), "lnum": 2, "col": 1, "text": "check beta", "type": "W"},
+            ],
+            title="review",
+        )
+        assert count == 1
+        qf = agent.get_quickfix()
+        assert qf["title"] == "review"
+        assert len(qf["items"]) == 1
+        assert Path(qf["items"][0].filename).resolve() == sample.resolve()
+        assert qf["items"][0].lnum == 2
+        assert qf["items"][0].text == "check beta"
+
+        # Extmarks highlight + virtual text
+        mark_id = buf.set_extmark(
+            0,
+            0,
+            end_row=0,
+            end_col=5,
+            hl_group="Search",
+            virt_text=[[" <- note", "Comment"]],
+        )
+        assert mark_id > 0
+
+        marks = buf.get_extmarks()
+        assert len(marks) == 1
+        assert marks[0].id == mark_id
+        assert marks[0].hl_group == "Search"
+        assert marks[0].end_col == 5
+        assert marks[0].virt_text == [[" <- note", "Comment"]]
+
+        buf.clear_extmarks()
+        assert buf.get_extmarks() == []
+
+
+def test_lsp_hover_definition_and_references(tmp_path: Path) -> None:
+    sample = tmp_path / "mod.py"
+    sample.write_text("def greet():\n    return 'hi'\n\ngreet()\n", encoding="utf-8")
+
+    mock_lsp_lua = """
+    local bufnr, target_uri = ...
+    local client_id = vim.lsp.start({
+      name = "mock_lsp",
+      cmd = function(dispatchers)
+        local closing = false
+        return {
+          request = function(method, params, callback)
+            if method == "initialize" then
+              callback(nil, {
+                capabilities = {
+                  hoverProvider = true,
+                  definitionProvider = true,
+                  referencesProvider = true,
+                },
+              })
+            elseif method == "textDocument/hover" then
+              callback(nil, {
+                contents = { kind = "markdown", value = "```python\\ndef greet() -> str\\n```" },
+              })
+            elseif method == "textDocument/definition" then
+              callback(nil, {
+                uri = target_uri,
+                range = {
+                  start = { line = 0, character = 4 },
+                  ["end"] = { line = 0, character = 9 },
+                },
+              })
+            elseif method == "textDocument/references" then
+              callback(nil, {
+                {
+                  uri = target_uri,
+                  range = {
+                    start = { line = 0, character = 4 },
+                    ["end"] = { line = 0, character = 9 },
+                  },
+                },
+                {
+                  uri = target_uri,
+                  range = {
+                    start = { line = 3, character = 0 },
+                    ["end"] = { line = 3, character = 5 },
+                  },
+                },
+              })
+            elseif method == "shutdown" then
+              callback(nil, nil)
+            else
+              callback(nil, nil)
+            end
+            return true, 1
+          end,
+          notify = function(method)
+            if method == "exit" then
+              closing = true
+              dispatchers.on_exit(0, 0)
+            end
+            return true
+          end,
+          is_closing = function()
+            return closing
+          end,
+          terminate = function()
+            closing = true
+          end,
+        }
+      end,
+    }, { bufnr = bufnr })
+    return client_id
+    """
+
+    with NvimAgent.embed() as agent:
+        buf = agent.open_file(str(sample))
+        uri = agent.exec_lua("return vim.uri_from_fname(...)", str(sample))
+        client_id = agent.exec_lua(mock_lsp_lua, buf.number, uri)
+        assert client_id is not None
+
+        # Wait briefly for LSP attach
+        deadline = time.monotonic() + 3.0
+        while not buf.lsp_clients():
+            if time.monotonic() > deadline:
+                pytest.fail("Mock LSP client failed to attach")
+            time.sleep(0.05)
+
+        hovers = buf.lsp_hover(3, 1)
+        assert len(hovers) == 1
+        assert "def greet()" in hovers[0]["text"]
+
+        defs = buf.lsp_definition(3, 1)
+        assert len(defs) == 1
+        assert Path(defs[0]["path"]).resolve() == sample.resolve()
+        assert defs[0]["start_row"] == 0
+        assert defs[0]["start_col"] == 4
+
+        refs = buf.lsp_references(0, 4)
+        assert len(refs) == 2
+        assert [r["start_row"] for r in refs] == [0, 3]
+
+
+def test_mcp_quickfix_and_extmarks(tmp_path: Path) -> None:
+    sample = tmp_path / "item.py"
+    sample.write_text("value = 123\n", encoding="utf-8")
+
+    async def _run() -> None:
+        server, sessions = create_server(embed=True)
+        try:
+            await server.call_tool("open_file", {"path": str(sample)})
+
+            set_qf = _extract_mcp_result(
+                await server.call_tool(
+                    "set_quickfix",
+                    {
+                        "items": [{"filename": str(sample), "lnum": 1, "col": 1, "text": "entry"}],
+                        "title": "mcp-qf",
+                    },
+                )
+            )
+            assert set_qf["count"] == 1
+
+            qf = _extract_mcp_result(await server.call_tool("get_quickfix", {}))
+            assert qf["title"] == "mcp-qf"
+            assert qf["items"][0]["text"] == "entry"
+
+            ext = _extract_mcp_result(
+                await server.call_tool(
+                    "set_extmark",
+                    {
+                        "row": 0,
+                        "col": 0,
+                        "end_row": 0,
+                        "end_col": 5,
+                        "hl_group": "IncSearch",
+                        "virt_text": [[" tag", "Comment"]],
+                    },
+                )
+            )
+            assert ext["id"] > 0
+
+            marks = _extract_mcp_result(await server.call_tool("get_extmarks", {}))
+            assert len(marks) == 1
+            assert marks[0]["hl_group"] == "IncSearch"
+
+            await server.call_tool("clear_extmarks", {})
+            assert _extract_mcp_result(await server.call_tool("get_extmarks", {})) == []
         finally:
             await sessions.aclose()
 

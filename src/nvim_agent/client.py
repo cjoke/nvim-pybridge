@@ -11,6 +11,7 @@ import pynvim
 from pynvim.api import Nvim
 
 from nvim_agent.buffers import BufferHandle, BufferInfo
+from nvim_agent.discovery import resolve_socket
 
 
 _LUA_GET_DIAGNOSTICS = """
@@ -113,6 +114,117 @@ return vim.diff(a_text, b_text, {
 })
 """
 
+_LUA_LIST_WINDOWS = """
+local all_tabpages = ...
+local cur_win = vim.api.nvim_get_current_win()
+local wins = all_tabpages and vim.api.nvim_list_wins() or vim.api.nvim_tabpage_list_wins(0)
+local out = {}
+for _, w in ipairs(wins) do
+  local b = vim.api.nvim_win_get_buf(w)
+  local cfg = vim.api.nvim_win_get_config(w)
+  local pos = vim.api.nvim_win_get_cursor(w)
+  local row = pos[1] - 1
+  local lines = vim.api.nvim_buf_get_lines(b, row, row + 1, false)
+  out[#out + 1] = {
+    window_id = w,
+    buffer_number = b,
+    buffer_name = vim.api.nvim_buf_get_name(b),
+    buftype = vim.bo[b].buftype or "",
+    filetype = vim.bo[b].filetype or "",
+    row = row,
+    col = pos[2],
+    line = lines[1] or "",
+    is_current = (w == cur_win),
+    is_floating = (cfg.relative ~= nil and cfg.relative ~= ""),
+  }
+end
+return out
+"""
+
+_LUA_ACTIVE_EDITOR_WINDOW = """
+local function win_info(w, cur_win)
+  local b = vim.api.nvim_win_get_buf(w)
+  local cfg = vim.api.nvim_win_get_config(w)
+  local pos = vim.api.nvim_win_get_cursor(w)
+  local row = pos[1] - 1
+  local lines = vim.api.nvim_buf_get_lines(b, row, row + 1, false)
+  return {
+    window_id = w,
+    buffer_number = b,
+    buffer_name = vim.api.nvim_buf_get_name(b),
+    buftype = vim.bo[b].buftype or "",
+    filetype = vim.bo[b].filetype or "",
+    row = row,
+    col = pos[2],
+    line = lines[1] or "",
+    is_current = (w == cur_win),
+    is_floating = (cfg.relative ~= nil and cfg.relative ~= ""),
+  }
+end
+
+local function is_editor_win(w)
+  if not vim.api.nvim_win_is_valid(w) then
+    return false
+  end
+  local cfg = vim.api.nvim_win_get_config(w)
+  if cfg.relative ~= nil and cfg.relative ~= "" then
+    return false
+  end
+  local b = vim.api.nvim_win_get_buf(w)
+  return (vim.bo[b].buftype or "") == ""
+end
+
+local cur_win = vim.api.nvim_get_current_win()
+if is_editor_win(cur_win) then
+  return win_info(cur_win, cur_win)
+end
+
+-- Prefer the window the user jumped from (e.g. before entering :terminal)
+local prev_nr = vim.fn.winnr("#")
+if prev_nr > 0 then
+  local prev_win = vim.fn.win_getid(prev_nr)
+  if is_editor_win(prev_win) then
+    return win_info(prev_win, cur_win)
+  end
+end
+
+-- Otherwise pick the first non-floating normal buffer window in the current tabpage
+for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+  if is_editor_win(w) then
+    return win_info(w, cur_win)
+  end
+end
+
+-- Fallback to current window if no normal editor window exists
+return win_info(cur_win, cur_win)
+"""
+
+
+_LUA_GET_QUICKFIX = """
+local qf = vim.fn.getqflist({ items = 0, title = 0 })
+local out = {}
+for _, item in ipairs(qf.items or {}) do
+  local fname = ""
+  if item.bufnr and item.bufnr > 0 and vim.api.nvim_buf_is_valid(item.bufnr) then
+    fname = vim.api.nvim_buf_get_name(item.bufnr)
+  end
+  out[#out + 1] = {
+    bufnr = item.bufnr or 0,
+    filename = fname,
+    lnum = item.lnum or 0,
+    col = item.col or 0,
+    text = item.text or "",
+    type = item.type or "",
+  }
+end
+return { title = qf.title or "", items = out }
+"""
+
+_LUA_SET_QUICKFIX = """
+local items, title, action = ...
+vim.fn.setqflist({}, action, { title = title, items = items })
+return #vim.fn.getqflist()
+"""
 
 @dataclass(frozen=True)
 class CursorContext:
@@ -123,6 +235,42 @@ class CursorContext:
     row: int
     col: int
     line: str
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-serializable dictionary representation."""
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class WindowInfo:
+    """Metadata and cursor snapshot for a visible Neovim window."""
+
+    window_id: int
+    buffer_number: int
+    buffer_name: str
+    buftype: str
+    filetype: str
+    row: int
+    col: int
+    line: str
+    is_current: bool
+    is_floating: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-serializable dictionary representation."""
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class QuickfixItem:
+    """A single entry from Neovim's quickfix list."""
+
+    bufnr: int
+    filename: str
+    lnum: int
+    col: int
+    text: str
+    type: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable dictionary representation."""
@@ -170,9 +318,16 @@ class NvimAgent:
     Neovim child process, or wrap an existing `pynvim.Nvim` instance.
     """
 
-    def __init__(self, nvim: Nvim, *, owns_session: bool = True) -> None:
+    def __init__(
+        self,
+        nvim: Nvim,
+        *,
+        owns_session: bool = True,
+        socket_path: str | None = None,
+    ) -> None:
         self._nvim = nvim
         self._owns_session = owns_session
+        self._socket_path = socket_path
         self._closed = False
 
     @classmethod
@@ -185,10 +340,28 @@ class NvimAgent:
         if not socket_path:
             raise ValueError(
                 "No Neovim socket path provided. Pass `path` or set NVIM_AGENT_SOCKET / NVIM "
-                "(e.g. start Neovim with `nvim --listen /tmp/nvim.sock`)."
+                "(e.g. start Neovim with `nvim --listen /tmp/nvim.sock`), or use `NvimAgent.auto()`."
             )
         nvim = pynvim.attach("socket", path=socket_path)
-        return cls(nvim, owns_session=True)
+        return cls(nvim, owns_session=True, socket_path=socket_path)
+
+    @classmethod
+    def auto(
+        cls,
+        *,
+        socket_path: str | None = None,
+        cwd: str | None = None,
+        search_dirs: Sequence[str | Path] | None = None,
+        allow_headless: bool = False,
+    ) -> NvimAgent:
+        """Connect to a Neovim instance using explicit env/arg or safe auto-discovery."""
+        resolved = resolve_socket(
+            socket_path=socket_path,
+            cwd=cwd,
+            search_dirs=search_dirs,
+            allow_headless=allow_headless,
+        )
+        return cls.from_socket(resolved)
 
     @classmethod
     def embed(
@@ -215,6 +388,11 @@ class NvimAgent:
     def raw(self) -> Nvim:
         """Underlying `pynvim.Nvim` object for direct low-level API access."""
         return self._nvim
+
+    @property
+    def socket_path(self) -> str | None:
+        """Socket path this client is connected to, or `None` for embedded/wrapped sessions."""
+        return self._socket_path
 
     @property
     def current_buffer(self) -> BufferHandle:
@@ -282,6 +460,25 @@ class NvimAgent:
             line=lines[0] if lines else "",
         )
 
+    def windows(self, *, all_tabpages: bool = False) -> list[WindowInfo]:
+        """List visible Neovim windows in the current tabpage (or all tabpages)."""
+        rows = self._nvim.exec_lua(_LUA_LIST_WINDOWS, all_tabpages)
+        return [WindowInfo(**item) for item in rows]
+
+    def active_editor_window(self) -> WindowInfo:
+        """Return the active normal editor window, skipping `:terminal` and floating windows.
+
+        If focus is currently in a `:terminal`, quickfix, or floating window, resolves
+        the previous window (`winnr('#')`) or the first non-floating normal buffer
+        window in the current tabpage.
+        """
+        data = self._nvim.exec_lua(_LUA_ACTIVE_EDITOR_WINDOW)
+        return WindowInfo(**data)
+
+    def active_editor_buffer(self) -> BufferHandle:
+        """Return a BufferHandle for `active_editor_window()`."""
+        return self.buffer(self.active_editor_window().buffer_number)
+
     def visual_selection(self) -> VisualSelection | None:
         """Return the active visual selection, or last visual selection (`'<`..`'>`).
 
@@ -327,6 +524,25 @@ class NvimAgent:
         bufnr = None if buf is None else self.buffer(buf).number
         result = self._nvim.exec_lua(_LUA_GET_DIAGNOSTICS, bufnr)
         return list(result)
+
+    def get_quickfix(self) -> dict[str, Any]:
+        """Return Neovim's quickfix title and list of `QuickfixItem` entries."""
+        data = self._nvim.exec_lua(_LUA_GET_QUICKFIX)
+        return {
+            "title": str(data.get("title", "")),
+            "items": [QuickfixItem(**item) for item in data.get("items", [])],
+        }
+
+    def set_quickfix(
+        self,
+        items: Sequence[dict[str, Any]],
+        *,
+        title: str = "nvim-agent",
+        action: str = "r",
+    ) -> int:
+        """Populate Neovim's quickfix list (`action`: `'r'` replace, `'a'` append, `' '` new)."""
+        count = self._nvim.exec_lua(_LUA_SET_QUICKFIX, list(items), title, action)
+        return int(count)
 
     def exec_lua(self, code: str, *args: Any) -> Any:
         """Execute a Lua chunk inside Neovim and return its result."""
