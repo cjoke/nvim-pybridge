@@ -1,0 +1,21 @@
+[project]
+name = "nvim-agent"
+version = "0.1.0"
+description = "Python library and MCP server for interacting with Neovim buffers via pynvim"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=2.4.0",
+    "pynvim>=0.6.0",
+]
+
+[project.scripts]
+nvim-agent-mcp = "nvim_agent.mcp_server:main"
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
