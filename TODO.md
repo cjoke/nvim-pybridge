@@ -1,5 +1,9 @@
 # TODO & Roadmap
 
+## Done (v0.2.1)
+
+- [x] Add Neovim vimdoc (`doc/nvim-pybridge.txt`, `:help nvim-pybridge`) covering requirements, install, configuration, usage, MCP tools, and troubleshooting
+
 ## Done (v0.2.0)
 
 - [x] Rename project and package from `nvim-agent` to `nvim-pybridge` (`NvimPyBridge`, `nvim-pybridge-mcp`, `NVIM_PYBRIDGE_*`)
