@@ -1,4 +1,4 @@
-"""End-to-end tests for nvim_agent (embedded Neovim, socket attach, and MCP server)."""
+"""End-to-end tests for nvim_pybridge (embedded Neovim, socket attach, and MCP server)."""
 
 from __future__ import annotations
 
@@ -12,14 +12,14 @@ from typing import Any
 
 import pytest
 
-from nvim_agent import (
+from nvim_pybridge import (
     AmbiguousNvimInstanceError,
-    NvimAgent,
+    NvimPyBridge,
     NvimDiscoveryError,
     discover_instances,
     resolve_socket,
 )
-from nvim_agent.mcp_server import create_server
+from nvim_pybridge.mcp_server import create_server
 
 
 def _extract_mcp_result(result: Any) -> Any:
@@ -41,7 +41,7 @@ def _extract_mcp_result(result: Any) -> Any:
 
 
 def test_embedded_buffer_read_edit_and_search() -> None:
-    with NvimAgent.embed() as agent:
+    with NvimPyBridge.embed() as agent:
         buf = agent.current_buffer
         buf.replace_lines(0, 1, ["alpha beta gamma", "second line", "third beta line"])
 
@@ -65,7 +65,7 @@ def test_open_save_and_buffer_lookup(tmp_path: Path) -> None:
     sample = tmp_path / "example.txt"
     sample.write_text("line one\nline two\n", encoding="utf-8")
 
-    with NvimAgent.embed() as agent:
+    with NvimPyBridge.embed() as agent:
         buf = agent.open_file(str(sample))
         assert buf.read_lines() == ["line one", "line two"]
         assert not buf.modified
@@ -83,7 +83,7 @@ def test_open_save_and_buffer_lookup(tmp_path: Path) -> None:
 
 
 def test_cursor_lua_and_diagnostics() -> None:
-    with NvimAgent.embed() as agent:
+    with NvimPyBridge.embed() as agent:
         buf = agent.current_buffer
         buf.replace_lines(0, 1, ["first line", "hello neovim"])
         agent.raw.current.window.cursor = (2, 6)
@@ -101,7 +101,7 @@ def test_cursor_lua_and_diagnostics() -> None:
         agent.exec_lua(
             """
             local bufnr = ...
-            local ns = vim.api.nvim_create_namespace("nvim_agent_test")
+            local ns = vim.api.nvim_create_namespace("nvim_pybridge_test")
             vim.diagnostic.set(ns, bufnr, {
               { lnum = 1, col = 0, message = "sample warning", severity = vim.diagnostic.severity.WARN }
             })
@@ -116,7 +116,7 @@ def test_cursor_lua_and_diagnostics() -> None:
 
 
 def test_yank_and_registers() -> None:
-    with NvimAgent.embed() as agent:
+    with NvimPyBridge.embed() as agent:
         buf = agent.current_buffer
         buf.replace_lines(0, 1, ["alpha beta", "gamma delta", "omega"])
 
@@ -143,7 +143,7 @@ def test_yank_and_registers() -> None:
 
 
 def test_visual_selection_active_and_last() -> None:
-    with NvimAgent.embed() as agent:
+    with NvimPyBridge.embed() as agent:
         buf = agent.current_buffer
         buf.replace_lines(0, 1, ["hello neovim world", "second line"])
 
@@ -180,7 +180,7 @@ def test_visual_selection_active_and_last() -> None:
 
 
 def test_treesitter_query_lua() -> None:
-    with NvimAgent.embed() as agent:
+    with NvimPyBridge.embed() as agent:
         buf = agent.current_buffer
         buf.replace_lines(
             0,
@@ -214,7 +214,7 @@ def test_treesitter_query_lua() -> None:
 
 
 def test_undo_redo_and_undo_break() -> None:
-    with NvimAgent.embed() as agent:
+    with NvimPyBridge.embed() as agent:
         buf = agent.current_buffer
         buf.replace_lines(0, 1, ["v1"])
         buf.undo_break()
@@ -242,7 +242,7 @@ def test_diff_with_disk_and_diff_buffers(tmp_path: Path) -> None:
     file_a.write_text("one\ntwo\nthree\n", encoding="utf-8")
     file_b.write_text("one\nTWO\nthree\nfour\n", encoding="utf-8")
 
-    with NvimAgent.embed() as agent:
+    with NvimPyBridge.embed() as agent:
         buf_a = agent.open_file(str(file_a))
         assert buf_a.diff_with_disk() == ""
 
@@ -272,7 +272,7 @@ def test_socket_attach(tmp_path: Path) -> None:
                 pytest.fail("Timed out waiting for Neovim socket")
             time.sleep(0.05)
 
-        with NvimAgent.from_socket(str(sock)) as agent:
+        with NvimPyBridge.from_socket(str(sock)) as agent:
             buf = agent.current_buffer
             buf.replace_lines(0, 1, ["via socket"])
             assert buf.read_lines() == ["via socket"]
@@ -426,7 +426,7 @@ def test_discovery_ignores_stale_sockets_and_disambiguates_by_cwd(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("NVIM", raising=False)
-    monkeypatch.delenv("NVIM_AGENT_SOCKET", raising=False)
+    monkeypatch.delenv("NVIM_PYBRIDGE_SOCKET", raising=False)
 
     sock_dir = tmp_path / "sockets"
     dir_a = tmp_path / "proj_a"
@@ -468,8 +468,8 @@ def test_discovery_ignores_stale_sockets_and_disambiguates_by_cwd(
             resolve_socket(cwd=str(dir_other), search_dirs=[sock_dir], allow_headless=True)
         assert len(exc_info.value.instances) == 2
 
-        # NvimAgent.auto connects cleanly using CWD match
-        with NvimAgent.auto(cwd=str(dir_a), search_dirs=[sock_dir], allow_headless=True) as agent:
+        # NvimPyBridge.auto connects cleanly using CWD match
+        with NvimPyBridge.auto(cwd=str(dir_a), search_dirs=[sock_dir], allow_headless=True) as agent:
             assert agent.socket_path == str(sock_a)
             assert Path(agent.eval("getcwd()")).resolve() == dir_a.resolve()
     finally:
@@ -481,7 +481,7 @@ def test_mcp_list_and_connect_instances(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("NVIM", raising=False)
-    monkeypatch.delenv("NVIM_AGENT_SOCKET", raising=False)
+    monkeypatch.delenv("NVIM_PYBRIDGE_SOCKET", raising=False)
 
     sock_dir = tmp_path / "sockets"
     dir_a = tmp_path / "a"
@@ -546,7 +546,7 @@ def test_windows_and_active_editor_skips_non_editor_splits(tmp_path: Path) -> No
     code_a.write_text("x = 1\ny = 2\n", encoding="utf-8")
     code_b.write_text("def main():\n    return 42\n", encoding="utf-8")
 
-    with NvimAgent.embed() as agent:
+    with NvimPyBridge.embed() as agent:
         buf_a = agent.open_file(str(code_a))
         agent.command("vsplit")
         buf_b = agent.open_file(str(code_b))
@@ -605,7 +605,7 @@ def test_quickfix_and_extmarks(tmp_path: Path) -> None:
     sample = tmp_path / "notes.py"
     sample.write_text("alpha = 1\nbeta = 2\n", encoding="utf-8")
 
-    with NvimAgent.embed() as agent:
+    with NvimPyBridge.embed() as agent:
         buf = agent.open_file(str(sample))
 
         # Quickfix write & read
@@ -720,7 +720,7 @@ def test_lsp_hover_definition_and_references(tmp_path: Path) -> None:
     return client_id
     """
 
-    with NvimAgent.embed() as agent:
+    with NvimPyBridge.embed() as agent:
         buf = agent.open_file(str(sample))
         uri = agent.exec_lua("return vim.uri_from_fname(...)", str(sample))
         client_id = agent.exec_lua(mock_lsp_lua, buf.number, uri)
@@ -809,7 +809,7 @@ def test_stale_nvim_env_falls_back_to_discovery(
     try:
         # Simulate stale $NVIM inherited from an older closed Neovim session
         monkeypatch.setenv("NVIM", str(tmp_path / "nvim.dead.0"))
-        monkeypatch.delenv("NVIM_AGENT_SOCKET", raising=False)
+        monkeypatch.delenv("NVIM_PYBRIDGE_SOCKET", raising=False)
 
         resolved = resolve_socket(search_dirs=[sock_dir], allow_headless=True)
         assert resolved == str(live_sock)
@@ -824,7 +824,7 @@ def test_open_buffer_creates_named_unsaved_buffer_e37_safe_and_reuses_editor_win
     existing.write_text("x = 1\n", encoding="utf-8")
     new_doc = tmp_path / "INSTRUCTION.md"
 
-    with NvimAgent.embed() as agent:
+    with NvimPyBridge.embed() as agent:
         agent.command(f"cd {tmp_path}")
         buf_app = agent.open_file(str(existing))
         # Make app.py modified (unsaved) to prove open_buffer avoids E37

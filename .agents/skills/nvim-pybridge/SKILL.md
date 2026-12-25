@@ -1,17 +1,17 @@
 ---
-name: nvim-agent
+name: nvim-pybridge
 description: >-
-  Workflow guide for interacting with live Neovim buffers via the `nvim-agent`
+  Workflow guide for interacting with live Neovim buffers via the `nvim-pybridge`
   MCP server or Python library. Use when inspecting or editing unsaved buffers,
   reading visual selections, yanking/reading registers, running Treesitter
   queries, checking LSP diagnostics, viewing buffer diffs, or undoing edits.
 ---
 
-# Using `nvim-agent` with Neovim
+# Using `nvim-pybridge` with Neovim
 
-## When to use `nvim-agent` vs. normal file tools
+## When to use `nvim-pybridge` vs. normal file tools
 
-- **Use `nvim-agent`** when working with **live editor state**:
+- **Use `nvim-pybridge`** when working with **live editor state**:
   - Unsaved / modified buffers or scratch buffers
   - The user's active or last visual selection (`get_visual_selection`)
   - Cursor position (`get_cursor_context`) and Neovim registers (`get_register`, `yank_lines`, `yank_text`)
@@ -24,7 +24,7 @@ description: >-
 
 ## Connecting to Neovim
 
-- `nvim-agent` automatically discovers your running interactive Neovim instance (no `--listen` flag required).
+- `nvim-pybridge` automatically discovers your running interactive Neovim instance (no `--listen` flag required).
 - If `$NVIM` is set (for example when running inside Neovim's `:terminal`), it locks directly onto that instance.
 - If multiple Neovim windows are open and ambiguous, call `list_instances` to inspect each instance's `cwd` and open buffers, then call `connect_instance(socket)` to pin the right one for the session.
 

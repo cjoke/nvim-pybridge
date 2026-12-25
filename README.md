@@ -1,6 +1,6 @@
-# nvim-agent
+# nvim-pybridge
 
-Python library and MCP stdio server for interacting with Neovim buffers via `pynvim`.
+`nvim-pybridge` fills the gap through MCP server–client: AI edits on live Neovim buffers via `pynvim` (Python library and MCP stdio server).
 
 ## Capabilities
 
@@ -20,11 +20,11 @@ Python library and MCP stdio server for interacting with Neovim buffers via `pyn
 ## Use as a Python library
 
 ```python
-from nvim_agent import NvimAgent
+from nvim_pybridge import NvimPyBridge
 
 # 1. Embed a headless Neovim instance (great for automation & tests)
-with NvimAgent.embed() as agent:
-    buf = agent.current_buffer
+with NvimPyBridge.embed() as bridge:
+    buf = bridge.current_buffer
     buf.replace_lines(0, 1, ["local function greet(name)", "  return 'hi ' .. name", "end"])
 
     # Treesitter query in-process
@@ -38,36 +38,36 @@ with NvimAgent.embed() as agent:
     buf.undo()
 
 # 2. Auto-discover your running Neovim (no --listen flag needed!)
-with NvimAgent.auto() as agent:
-    print(agent.buffers())
-    print(agent.visual_selection())
-    print(agent.current_buffer.diff_with_disk())
+with NvimPyBridge.auto() as bridge:
+    print(bridge.buffers())
+    print(bridge.visual_selection())
+    print(bridge.current_buffer.diff_with_disk())
 
 # 3. Or attach to an explicit socket: nvim --listen /tmp/nvim.sock
-# agent = NvimAgent.from_socket("/tmp/nvim.sock")
+# bridge = NvimPyBridge.from_socket("/tmp/nvim.sock")
 
 # 4. Wrap an existing pynvim.Nvim inside a Neovim remote plugin
-# agent = NvimAgent.from_nvim(self.nvim)
+# bridge = NvimPyBridge.from_nvim(self.nvim)
 ```
 
 ## Use as an MCP server (e.g. with `agy-cli`)
 
-Just start `nvim` normally (no `--listen` flag needed) and register `nvim-agent` in `~/.gemini/config/mcp_config.json`:
+Just start `nvim` normally (no `--listen` flag needed) and register `nvim-pybridge` in `~/.gemini/config/mcp_config.json`:
 
 ```json
 {
   "mcpServers": {
-    "nvim-agent": {
-      "command": "/home/username/dev/nvim-agent/.venv/bin/nvim-agent-mcp"
+    "nvim-pybridge": {
+      "command": "/home/username/dev/nvim-pybridge/.venv/bin/nvim-pybridge-mcp"
     }
   }
 }
 ```
 
-- When **1** interactive Neovim is open, `nvim-agent` connects transparently.
+- When **1** interactive Neovim is open, `nvim-pybridge` connects transparently.
 - When **multiple** Neovims are open, it matches by current working directory (`cwd`) or lets you pick via `list_instances` + `connect_instance`.
 - Inside Neovim's `:terminal`, `$NVIM` is automatically respected for zero-ambiguity binding.
-- Pass `--embed` to run against an embedded headless Neovim over `stdio`, or set `NVIM_AGENT_SOCKET` to pin a specific socket.
+- Pass `--embed` to run against an embedded headless Neovim over `stdio`, or set `NVIM_PYBRIDGE_SOCKET` to pin a specific socket.
 
 ## Development & Tests
 

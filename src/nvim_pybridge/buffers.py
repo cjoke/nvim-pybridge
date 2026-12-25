@@ -511,7 +511,7 @@ class BufferHandle:
         row: int,
         col: int,
         *,
-        namespace: str = "nvim_agent",
+        namespace: str = "nvim_pybridge",
         end_row: int | None = None,
         end_col: int | None = None,
         hl_group: str | None = None,
@@ -537,7 +537,7 @@ class BufferHandle:
     def get_extmarks(
         self,
         *,
-        namespace: str = "nvim_agent",
+        namespace: str = "nvim_pybridge",
         start_row: int = 0,
         end_row: int = -1,
     ) -> list[ExtmarkInfo]:
@@ -548,7 +548,7 @@ class BufferHandle:
     def clear_extmarks(
         self,
         *,
-        namespace: str = "nvim_agent",
+        namespace: str = "nvim_pybridge",
         start_row: int = 0,
         end_row: int = -1,
     ) -> None:

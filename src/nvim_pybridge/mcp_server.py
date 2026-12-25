@@ -1,4 +1,4 @@
-"""Thin MCP stdio server exposing NvimAgent buffer tools over pynvim."""
+"""Thin MCP stdio server exposing NvimPyBridge buffer tools over pynvim."""
 
 from __future__ import annotations
 
@@ -11,8 +11,8 @@ from typing import Any, Callable, TypeVar
 
 from mcp.server import MCPServer
 
-from nvim_agent.client import NvimAgent
-from nvim_agent.discovery import discover_instances, inspect_socket
+from nvim_pybridge.client import NvimPyBridge
+from nvim_pybridge.discovery import discover_instances, inspect_socket
 
 T = TypeVar("T")
 
@@ -39,10 +39,10 @@ class _SessionManager:
         self._embed = embed
         self._search_dirs = search_dirs
         self._allow_headless = allow_headless
-        self._agent: NvimAgent | None = None
+        self._agent: NvimPyBridge | None = None
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pynvim")
 
-    def _get_sync(self) -> NvimAgent:
+    def _get_sync(self) -> NvimPyBridge:
         if self._agent is not None:
             try:
                 self._agent.raw.api.get_mode()
@@ -50,10 +50,10 @@ class _SessionManager:
             except Exception:
                 self._close_agent_sync()
 
-        if self._embed or os.environ.get("NVIM_AGENT_EMBED") == "1":
-            self._agent = NvimAgent.embed()
+        if self._embed or os.environ.get("NVIM_PYBRIDGE_EMBED") == "1":
+            self._agent = NvimPyBridge.embed()
         else:
-            self._agent = NvimAgent.auto(
+            self._agent = NvimPyBridge.auto(
                 socket_path=self._pinned_socket,
                 search_dirs=self._search_dirs,
                 allow_headless=self._allow_headless,
@@ -68,7 +68,7 @@ class _SessionManager:
                 pass
             self._agent = None
 
-    async def run(self, fn: Callable[[NvimAgent], T]) -> T:
+    async def run(self, fn: Callable[[NvimPyBridge], T]) -> T:
         """Execute `fn(agent)` on the dedicated pynvim worker thread."""
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._executor, lambda: fn(self._get_sync()))
@@ -144,7 +144,7 @@ def create_server(
             await sessions.aclose()
 
     mcp = MCPServer(
-        name="nvim-agent",
+        name="nvim-pybridge",
         instructions=(
             "Tools for inspecting and editing live Neovim buffers via pynvim. "
             "Auto-discovers your running Neovim when no socket is pinned; if multiple "
@@ -194,7 +194,7 @@ def create_server(
     @mcp.tool()
     async def get_visual_selection() -> dict[str, Any] | None:
         """Return the active visual selection, or last visual selection (`'<`..`'>`), or null."""
-        def _op(a: NvimAgent) -> dict[str, Any] | None:
+        def _op(a: NvimPyBridge) -> dict[str, Any] | None:
             sel = a.visual_selection()
             return None if sel is None else sel.to_dict()
 
@@ -207,7 +207,7 @@ def create_server(
         end: int | None = None,
     ) -> dict[str, Any]:
         """Read 0-based line range `[start, end)` from a buffer (defaults to current buffer)."""
-        def _op(a: NvimAgent) -> dict[str, Any]:
+        def _op(a: NvimPyBridge) -> dict[str, Any]:
             handle = a.buffer(buffer)
             lines = handle.read_lines(start, end)
             return {
@@ -231,7 +231,7 @@ def create_server(
         buffer: int | str | None = None,
     ) -> dict[str, Any]:
         """Surgically replace text between 0-based `(row, byte_col)` positions (`nvim_buf_set_text`)."""
-        def _op(a: NvimAgent) -> dict[str, Any]:
+        def _op(a: NvimPyBridge) -> dict[str, Any]:
             handle = a.buffer(buffer)
             handle.set_text(start_row, start_col, end_row, end_col, replacement)
             return {
@@ -250,7 +250,7 @@ def create_server(
         buffer: int | str | None = None,
     ) -> dict[str, Any]:
         """Replace 0-based line range `[start, end)` with `lines` (`nvim_buf_set_lines`)."""
-        def _op(a: NvimAgent) -> dict[str, Any]:
+        def _op(a: NvimPyBridge) -> dict[str, Any]:
             handle = a.buffer(buffer)
             handle.replace_lines(start, end, lines)
             return {
@@ -273,7 +273,7 @@ def create_server(
         regtype: str | None = None,
     ) -> dict[str, Any]:
         """Write text or lines into a Neovim register and return its updated state."""
-        def _op(a: NvimAgent) -> dict[str, Any]:
+        def _op(a: NvimPyBridge) -> dict[str, Any]:
             a.set_register(register, value, regtype=regtype)
             return a.get_register(register).to_dict()
 
@@ -287,7 +287,7 @@ def create_server(
         buffer: int | str | None = None,
     ) -> dict[str, Any]:
         """Yank 0-based line range `[start, end)` from a buffer into a Neovim register."""
-        def _op(a: NvimAgent) -> dict[str, Any]:
+        def _op(a: NvimPyBridge) -> dict[str, Any]:
             handle = a.buffer(buffer)
             lines = handle.yank_lines(start, end, register=register)
             return {
@@ -308,7 +308,7 @@ def create_server(
         buffer: int | str | None = None,
     ) -> dict[str, Any]:
         """Yank 0-based `(row, byte_col)` span from a buffer into a Neovim register."""
-        def _op(a: NvimAgent) -> dict[str, Any]:
+        def _op(a: NvimPyBridge) -> dict[str, Any]:
             handle = a.buffer(buffer)
             lines = handle.yank_text(start_row, start_col, end_row, end_col, register=register)
             return {
@@ -356,7 +356,7 @@ def create_server(
     @mcp.tool()
     async def undo_break(buffer: int | str | None = None) -> dict[str, Any]:
         """Start a new undo block in a buffer so subsequent edits undo independently."""
-        def _op(a: NvimAgent) -> dict[str, Any]:
+        def _op(a: NvimPyBridge) -> dict[str, Any]:
             handle = a.buffer(buffer)
             handle.undo_break()
             return handle.undo_info().to_dict()
@@ -414,7 +414,7 @@ def create_server(
         when the current buffer has unsaved changes, detects filetype, and optionally
         populates `content` with an undo break.
         """
-        def _op(a: NvimAgent) -> dict[str, Any]:
+        def _op(a: NvimPyBridge) -> dict[str, Any]:
             handle = a.open_buffer(
                 path,
                 content=content,
@@ -435,7 +435,7 @@ def create_server(
         path: str | None = None,
     ) -> dict[str, Any]:
         """Write a buffer to disk (optionally saving to a new `path`)."""
-        def _op(a: NvimAgent) -> dict[str, Any]:
+        def _op(a: NvimPyBridge) -> dict[str, Any]:
             handle = a.buffer(buffer)
             handle.save(path=path)
             return handle.info().to_dict()
@@ -450,7 +450,7 @@ def create_server(
     @mcp.tool()
     async def get_quickfix() -> dict[str, Any]:
         """Read Neovim's quickfix list title and items."""
-        def _op(a: NvimAgent) -> dict[str, Any]:
+        def _op(a: NvimPyBridge) -> dict[str, Any]:
             qf = a.get_quickfix()
             return {
                 "title": qf["title"],
@@ -462,7 +462,7 @@ def create_server(
     @mcp.tool()
     async def set_quickfix(
         items: list[dict[str, Any]],
-        title: str = "nvim-agent",
+        title: str = "nvim-pybridge",
         action: str = "r",
     ) -> dict[str, Any]:
         """Populate Neovim's quickfix list (`action`: `'r'` replace, `'a'` append, `' '` new)."""
@@ -474,7 +474,7 @@ def create_server(
         row: int,
         col: int,
         buffer: int | str | None = None,
-        namespace: str = "nvim_agent",
+        namespace: str = "nvim_pybridge",
         end_row: int | None = None,
         end_col: int | None = None,
         hl_group: str | None = None,
@@ -482,7 +482,7 @@ def create_server(
         mark_id: int | None = None,
     ) -> dict[str, Any]:
         """Place a highlight or virtual-text extmark in a buffer and return its ID."""
-        def _op(a: NvimAgent) -> dict[str, Any]:
+        def _op(a: NvimPyBridge) -> dict[str, Any]:
             handle = a.buffer(buffer)
             ext_id = handle.set_extmark(
                 row,
@@ -501,7 +501,7 @@ def create_server(
     @mcp.tool()
     async def get_extmarks(
         buffer: int | str | None = None,
-        namespace: str = "nvim_agent",
+        namespace: str = "nvim_pybridge",
         start_row: int = 0,
         end_row: int = -1,
     ) -> list[dict[str, Any]]:
@@ -520,12 +520,12 @@ def create_server(
     @mcp.tool()
     async def clear_extmarks(
         buffer: int | str | None = None,
-        namespace: str = "nvim_agent",
+        namespace: str = "nvim_pybridge",
         start_row: int = 0,
         end_row: int = -1,
     ) -> dict[str, Any]:
         """Clear extmarks in `namespace` across 0-based rows `[start_row, end_row]`."""
-        def _op(a: NvimAgent) -> dict[str, Any]:
+        def _op(a: NvimPyBridge) -> dict[str, Any]:
             handle = a.buffer(buffer)
             handle.clear_extmarks(namespace=namespace, start_row=start_row, end_row=end_row)
             return {"buffer": handle.number, "namespace": namespace, "cleared": True}
@@ -583,12 +583,12 @@ def create_server(
 
 
 def main(argv: list[str] | None = None) -> None:
-    """CLI entrypoint for running the nvim-agent MCP stdio server."""
-    parser = argparse.ArgumentParser(description="Run the nvim-agent MCP stdio server.")
+    """CLI entrypoint for running the nvim-pybridge MCP stdio server."""
+    parser = argparse.ArgumentParser(description="Run the nvim-pybridge MCP stdio server.")
     parser.add_argument(
         "--socket",
         default=None,
-        help="Path to Neovim RPC socket (defaults to NVIM_AGENT_SOCKET or NVIM env var).",
+        help="Path to Neovim RPC socket (defaults to NVIM_PYBRIDGE_SOCKET or NVIM env var).",
     )
     parser.add_argument(
         "--embed",

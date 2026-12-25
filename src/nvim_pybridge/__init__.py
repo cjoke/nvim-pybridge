@@ -1,15 +1,15 @@
-"""nvim-agent: Python library and MCP server for interacting with Neovim via pynvim."""
+"""nvim-pybridge: Python library and MCP server for interacting with Neovim via pynvim."""
 
-from nvim_agent.buffers import BufferHandle, BufferInfo, ExtmarkInfo, TreesitterCapture, UndoInfo
-from nvim_agent.client import (
+from nvim_pybridge.buffers import BufferHandle, BufferInfo, ExtmarkInfo, TreesitterCapture, UndoInfo
+from nvim_pybridge.client import (
     CursorContext,
-    NvimAgent,
+    NvimPyBridge,
     QuickfixItem,
     RegisterContent,
     VisualSelection,
     WindowInfo,
 )
-from nvim_agent.discovery import (
+from nvim_pybridge.discovery import (
     AmbiguousNvimInstanceError,
     NvimDiscoveryError,
     NvimInstance,
@@ -24,7 +24,7 @@ __all__ = [
     "BufferInfo",
     "CursorContext",
     "ExtmarkInfo",
-    "NvimAgent",
+    "NvimPyBridge",
     "NvimDiscoveryError",
     "NvimInstance",
     "QuickfixItem",

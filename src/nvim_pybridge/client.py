@@ -1,4 +1,4 @@
-"""Core NvimAgent client wrapping pynvim for socket, embedded, or plugin use."""
+"""Core NvimPyBridge client wrapping pynvim for socket, embedded, or plugin use."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ from typing import Any, Sequence
 import pynvim
 from pynvim.api import Nvim
 
-from nvim_agent.buffers import BufferHandle, BufferInfo
-from nvim_agent.discovery import resolve_socket
+from nvim_pybridge.buffers import BufferHandle, BufferInfo
+from nvim_pybridge.discovery import resolve_socket
 
 
 _LUA_GET_DIAGNOSTICS = """
@@ -467,7 +467,7 @@ class VisualSelection:
         return asdict(self)
 
 
-class NvimAgent:
+class NvimPyBridge:
     """High-level Python client for interacting with Neovim via pynvim.
 
     Can attach to an existing Neovim RPC socket, spawn an embedded headless
@@ -489,16 +489,16 @@ class NvimAgent:
         self._closed = False
 
     @classmethod
-    def from_socket(cls, path: str | None = None) -> NvimAgent:
+    def from_socket(cls, path: str | None = None) -> NvimPyBridge:
         """Attach to a running Neovim server socket.
 
-        Resolves socket path in order: explicit `path`, `NVIM_AGENT_SOCKET`, `NVIM`.
+        Resolves socket path in order: explicit `path`, `NVIM_PYBRIDGE_SOCKET`, `NVIM`.
         """
-        socket_path = path or os.environ.get("NVIM_AGENT_SOCKET") or os.environ.get("NVIM")
+        socket_path = path or os.environ.get("NVIM_PYBRIDGE_SOCKET") or os.environ.get("NVIM")
         if not socket_path:
             raise ValueError(
-                "No Neovim socket path provided. Pass `path` or set NVIM_AGENT_SOCKET / NVIM "
-                "(e.g. start Neovim with `nvim --listen /tmp/nvim.sock`), or use `NvimAgent.auto()`."
+                "No Neovim socket path provided. Pass `path` or set NVIM_PYBRIDGE_SOCKET / NVIM "
+                "(e.g. start Neovim with `nvim --listen /tmp/nvim.sock`), or use `NvimPyBridge.auto()`."
             )
         nvim = pynvim.attach("socket", path=socket_path)
         return cls(nvim, owns_session=True, socket_path=socket_path)
@@ -511,7 +511,7 @@ class NvimAgent:
         cwd: str | None = None,
         search_dirs: Sequence[str | Path] | None = None,
         allow_headless: bool = False,
-    ) -> NvimAgent:
+    ) -> NvimPyBridge:
         """Connect to a Neovim instance using explicit env/arg or safe auto-discovery."""
         resolved = resolve_socket(
             socket_path=socket_path,
@@ -528,7 +528,7 @@ class NvimAgent:
         nvim_bin: str = "nvim",
         clean: bool = True,
         extra_args: Sequence[str] = (),
-    ) -> NvimAgent:
+    ) -> NvimPyBridge:
         """Spawn and attach to an embedded headless Neovim instance."""
         argv = [nvim_bin, "--embed", "--headless"]
         if clean:
@@ -538,7 +538,7 @@ class NvimAgent:
         return cls(nvim, owns_session=True, is_embedded=True)
 
     @classmethod
-    def from_nvim(cls, nvim: Nvim) -> NvimAgent:
+    def from_nvim(cls, nvim: Nvim) -> NvimPyBridge:
         """Wrap an existing `pynvim.Nvim` session (e.g. inside a remote plugin)."""
         return cls(nvim, owns_session=False)
 
@@ -762,7 +762,7 @@ class NvimAgent:
         self,
         items: Sequence[dict[str, Any]],
         *,
-        title: str = "nvim-agent",
+        title: str = "nvim-pybridge",
         action: str = "r",
     ) -> int:
         """Populate Neovim's quickfix list (`action`: `'r'` replace, `'a'` append, `' '` new)."""
@@ -792,7 +792,7 @@ class NvimAgent:
                     pass
             self._nvim.close()
 
-    def __enter__(self) -> NvimAgent:
+    def __enter__(self) -> NvimPyBridge:
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:

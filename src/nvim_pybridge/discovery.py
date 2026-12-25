@@ -44,7 +44,7 @@ class AmbiguousNvimInstanceError(NvimDiscoveryError):
         self.instances = list(instances)
         lines = [
             "Multiple live Neovim instances found; refusing to guess. "
-            "Call `connect_instance(socket)` or set NVIM_AGENT_SOCKET / --socket:",
+            "Call `connect_instance(socket)` or set NVIM_PYBRIDGE_SOCKET / --socket:",
         ]
         for inst in self.instances:
             buf_label = inst.current_buffer or "[No Name]"
@@ -241,14 +241,14 @@ def resolve_socket(
 
     Precedence:
     1. Explicit `socket_path`
-    2. `NVIM_AGENT_SOCKET` environment variable
+    2. `NVIM_PYBRIDGE_SOCKET` environment variable
     3. `NVIM` environment variable (automatically set inside Neovim's `:terminal`)
     4. Safe auto-discovery:
        - Prefers UI-attached Neovim instances over headless ones.
        - Connects transparently if 1 instance exists, or if 1 uniquely matches `cwd`.
        - Raises `AmbiguousNvimInstanceError` instead of guessing across multiple matches.
     """
-    explicit = socket_path or os.environ.get("NVIM_AGENT_SOCKET")
+    explicit = socket_path or os.environ.get("NVIM_PYBRIDGE_SOCKET")
     if explicit:
         return explicit
 
@@ -269,7 +269,7 @@ def resolve_socket(
             )
         raise NvimDiscoveryError(
             "No live Neovim instances found. Start `nvim` in a terminal, set "
-            "NVIM_AGENT_SOCKET, or launch with `--embed`."
+            "NVIM_PYBRIDGE_SOCKET, or launch with `--embed`."
         )
 
     if len(candidates) == 1:
