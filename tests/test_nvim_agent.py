@@ -815,3 +815,74 @@ def test_stale_nvim_env_falls_back_to_discovery(
         assert resolved == str(live_sock)
     finally:
         _stop_proc(proc)
+
+
+def test_open_buffer_creates_named_unsaved_buffer_e37_safe_and_reuses_editor_window(
+    tmp_path: Path,
+) -> None:
+    existing = tmp_path / "app.py"
+    existing.write_text("x = 1\n", encoding="utf-8")
+    new_doc = tmp_path / "INSTRUCTION.md"
+
+    with NvimAgent.embed() as agent:
+        agent.command(f"cd {tmp_path}")
+        buf_app = agent.open_file(str(existing))
+        # Make app.py modified (unsaved) to prove open_buffer avoids E37
+        buf_app.replace_lines(0, 1, ["x = 2"])
+        assert buf_app.modified is True
+
+        # Open a simulated chat split (normal buftype, excluded by name) and focus it
+        chat_buf = agent.raw.api.create_buf(False, True)
+        agent.raw.api.buf_set_name(chat_buf, "plugger_chat")
+        agent.command("vsplit")
+        agent.raw.api.win_set_buf(0, chat_buf)
+        assert len(agent.windows()) == 2
+
+        # Open relative path 'INSTRUCTION.md' -> resolves against Neovim CWD (tmp_path),
+        # reuses app.py's window (skipping plugger_chat), populates content without saving!
+        handle = agent.open_buffer(
+            "INSTRUCTION.md",
+            content="# Instructions\n\nStep 1: Run tests",
+            reuse_editor_window=True,
+            exclude_buffers=["plugger_chat"],
+        )
+
+        assert len(agent.windows()) == 2
+        assert Path(handle.name).resolve() == new_doc.resolve()
+        assert not new_doc.exists()
+        assert handle.modified is True
+        assert handle.filetype == "markdown"
+        assert handle.read_lines() == ["# Instructions", "", "Step 1: Run tests"]
+        # app.py remains safely preserved as a hidden modified buffer
+        assert agent.buffer(buf_app.number).read_lines() == ["x = 2"]
+
+
+def test_mcp_open_buffer_creates_named_unsaved_buffer(tmp_path: Path) -> None:
+    new_doc = tmp_path / "NOTES.md"
+
+    async def _run() -> None:
+        server, sessions = create_server(embed=True)
+        try:
+            res = _extract_mcp_result(
+                await server.call_tool(
+                    "open_buffer",
+                    {
+                        "path": "NOTES.md",
+                        "base_dir": str(tmp_path),
+                        "content": "# Notes\nHello",
+                    },
+                )
+            )
+            assert Path(res["name"]).resolve() == new_doc.resolve()
+            assert res["modified"] is True
+            assert res["exists_on_disk"] is False
+            assert res["saved"] is False
+            assert res["filetype"] == "markdown"
+            assert not new_doc.exists()
+
+            lines = _extract_mcp_result(await server.call_tool("read_buffer_lines", {}))
+            assert lines["lines"] == ["# Notes", "Hello"]
+        finally:
+            await sessions.aclose()
+
+    asyncio.run(_run())

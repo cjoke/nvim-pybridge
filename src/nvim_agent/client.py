@@ -142,6 +142,28 @@ return out
 """
 
 _LUA_ACTIVE_EDITOR_WINDOW = """
+local exclude_names = ...
+local excluded = {}
+if type(exclude_names) == "table" then
+  for _, name in ipairs(exclude_names) do
+    if type(name) == "string" and name ~= "" then
+      excluded[name] = true
+    end
+  end
+end
+
+local function is_excluded_buf(b)
+  local bname = vim.api.nvim_buf_get_name(b) or ""
+  if bname == "" then
+    return false
+  end
+  if excluded[bname] then
+    return true
+  end
+  local base = vim.fn.fnamemodify(bname, ":t")
+  return excluded[base] == true
+end
+
 local function win_info(w, cur_win)
   local b = vim.api.nvim_win_get_buf(w)
   local cfg = vim.api.nvim_win_get_config(w)
@@ -171,7 +193,10 @@ local function is_editor_win(w)
     return false
   end
   local b = vim.api.nvim_win_get_buf(w)
-  return (vim.bo[b].buftype or "") == ""
+  if (vim.bo[b].buftype or "") ~= "" then
+    return false
+  end
+  return not is_excluded_buf(b)
 end
 
 local cur_win = vim.api.nvim_get_current_win()
@@ -197,6 +222,137 @@ end
 
 -- Fallback to current window if no normal editor window exists
 return win_info(cur_win, cur_win)
+"""
+
+
+_LUA_OPEN_BUFFER = """
+local target_path, target_win_id, reuse_editor_window, exclude_names, focus = ...
+if target_win_id == vim.NIL then target_win_id = nil end
+
+local excluded = {}
+if type(exclude_names) == "table" then
+  for _, name in ipairs(exclude_names) do
+    if type(name) == "string" and name ~= "" then
+      excluded[name] = true
+    end
+  end
+end
+
+local function is_excluded_buf(b)
+  local bname = vim.api.nvim_buf_get_name(b) or ""
+  if bname == "" then
+    return false
+  end
+  if excluded[bname] then
+    return true
+  end
+  local base = vim.fn.fnamemodify(bname, ":t")
+  return excluded[base] == true
+end
+
+local function is_editor_win(w)
+  if not vim.api.nvim_win_is_valid(w) then
+    return false
+  end
+  local cfg = vim.api.nvim_win_get_config(w)
+  if cfg.relative ~= nil and cfg.relative ~= "" then
+    return false
+  end
+  local b = vim.api.nvim_win_get_buf(w)
+  if (vim.bo[b].buftype or "") ~= "" then
+    return false
+  end
+  return not is_excluded_buf(b)
+end
+
+local function pick_editor_win()
+  if target_win_id ~= nil and vim.api.nvim_win_is_valid(target_win_id) then
+    return target_win_id
+  end
+  if not reuse_editor_window then
+    return nil
+  end
+  local cur_win = vim.api.nvim_get_current_win()
+  if is_editor_win(cur_win) then
+    return cur_win
+  end
+  local prev_nr = vim.fn.winnr("#")
+  if prev_nr > 0 then
+    local prev_win = vim.fn.win_getid(prev_nr)
+    if is_editor_win(prev_win) then
+      return prev_win
+    end
+  end
+  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    if is_editor_win(w) then
+      return w
+    end
+  end
+  return nil
+end
+
+local norm_target = vim.fn.fnamemodify(target_path, ":p")
+local bufnr = nil
+for _, b in ipairs(vim.api.nvim_list_bufs()) do
+  if vim.api.nvim_buf_is_valid(b) then
+    local bname = vim.api.nvim_buf_get_name(b)
+    if bname ~= "" and vim.fn.fnamemodify(bname, ":p") == norm_target then
+      bufnr = b
+      break
+    end
+  end
+end
+
+local created = false
+if bufnr == nil then
+  bufnr = vim.fn.bufadd(target_path)
+  vim.bo[bufnr].buflisted = true
+  vim.fn.bufload(bufnr)
+  created = true
+else
+  vim.bo[bufnr].buflisted = true
+  if not vim.api.nvim_buf_is_loaded(bufnr) then
+    vim.fn.bufload(bufnr)
+  end
+end
+
+-- Check if already displayed in a window on the current tabpage
+local shown_win = nil
+for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+  if vim.api.nvim_win_is_valid(w) and vim.api.nvim_win_get_buf(w) == bufnr then
+    shown_win = w
+    break
+  end
+end
+
+if shown_win ~= nil then
+  if focus then
+    vim.api.nvim_set_current_win(shown_win)
+  end
+else
+  local win = pick_editor_win()
+  if win ~= nil then
+    vim.api.nvim_win_set_buf(win, bufnr)
+    if focus then
+      vim.api.nvim_set_current_win(win)
+    end
+  else
+    vim.cmd("vsplit")
+    local new_win = vim.api.nvim_get_current_win()
+    vim.api.nvim_win_set_buf(new_win, bufnr)
+    if not focus then
+      -- keep focus only if requested; vsplit already focuses new_win
+    end
+  end
+end
+
+if created or (vim.bo[bufnr].filetype or "") == "" then
+  vim.api.nvim_buf_call(bufnr, function()
+    vim.cmd("silent! filetype detect")
+  end)
+end
+
+return bufnr
 """
 
 
@@ -441,11 +597,71 @@ class NvimAgent:
             raise ValueError(f"Ambiguous buffer name {ref!r}; matches: {names}")
         raise KeyError(f"Buffer matching {ref!r} not found")
 
+    def _resolve_nvim_path(self, path: str, base_dir: str | None = None) -> str:
+        """Resolve `path` relative to `base_dir` or Neovim's `getcwd()` (not Python CWD)."""
+        raw_path = str(path or "").strip()
+        if not raw_path:
+            raise ValueError("`path` must be a non-empty filename or path.")
+        expanded = Path(raw_path).expanduser()
+        if expanded.is_absolute():
+            return str(expanded.resolve(strict=False))
+        root = base_dir
+        if not root:
+            try:
+                cwd = self._nvim.call("getcwd")
+                if isinstance(cwd, str) and cwd.strip():
+                    root = cwd.strip()
+            except Exception:
+                root = None
+        base = Path(root).expanduser() if root else Path.cwd()
+        return str((base / expanded).resolve(strict=False))
+
     def open_file(self, path: str) -> BufferHandle:
         """Open a file in Neovim and return its BufferHandle."""
-        resolved = str(Path(path).expanduser().resolve())
+        resolved = self._resolve_nvim_path(path)
         self._nvim.api.cmd({"cmd": "edit", "args": [resolved]}, {})
         return self.current_buffer
+
+    def open_buffer(
+        self,
+        path: str,
+        *,
+        content: str | Sequence[str] | None = None,
+        base_dir: str | None = None,
+        window_id: int | None = None,
+        reuse_editor_window: bool = True,
+        exclude_buffers: Sequence[str] | None = None,
+        focus: bool = True,
+    ) -> BufferHandle:
+        """Open an existing file or create a new named buffer without auto-saving.
+
+        Resolves relative paths against `base_dir` or Neovim's `getcwd()`, uses
+        `bufadd`/`bufload`/`win_set_buf` (safe even when the current buffer has
+        unsaved edits, avoiding E37), triggers `filetype detect`, and optionally
+        populates `content` with a fresh undo block.
+        """
+        resolved = self._resolve_nvim_path(path, base_dir=base_dir)
+        exclude_list = list(exclude_buffers) if exclude_buffers else []
+        bufnr = int(
+            self._nvim.exec_lua(
+                _LUA_OPEN_BUFFER,
+                resolved,
+                window_id,
+                reuse_editor_window,
+                exclude_list,
+                focus,
+            )
+        )
+        handle = self.buffer(bufnr)
+        if content is not None:
+            new_lines = (
+                content.splitlines()
+                if isinstance(content, str)
+                else [str(line) for line in content]
+            )
+            handle.undo_break()
+            handle.replace_lines(0, -1, new_lines)
+        return handle
 
     def cursor(self) -> CursorContext:
         """Return the active window cursor position (0-based row and byte col)."""
@@ -467,19 +683,26 @@ class NvimAgent:
         rows = self._nvim.exec_lua(_LUA_LIST_WINDOWS, all_tabpages)
         return [WindowInfo(**item) for item in rows]
 
-    def active_editor_window(self) -> WindowInfo:
-        """Return the active normal editor window, skipping `:terminal` and floating windows.
+    def active_editor_window(
+        self, *, exclude_buffers: Sequence[str] | None = None
+    ) -> WindowInfo:
+        """Return the active normal editor window, skipping `:terminal`, floating, and excluded windows.
 
-        If focus is currently in a `:terminal`, quickfix, or floating window, resolves
+        If focus is currently in a `:terminal`, quickfix, floating, or excluded window, resolves
         the previous window (`winnr('#')`) or the first non-floating normal buffer
         window in the current tabpage.
         """
-        data = self._nvim.exec_lua(_LUA_ACTIVE_EDITOR_WINDOW)
+        exclude_list = list(exclude_buffers) if exclude_buffers else []
+        data = self._nvim.exec_lua(_LUA_ACTIVE_EDITOR_WINDOW, exclude_list)
         return WindowInfo(**data)
 
-    def active_editor_buffer(self) -> BufferHandle:
+    def active_editor_buffer(
+        self, *, exclude_buffers: Sequence[str] | None = None
+    ) -> BufferHandle:
         """Return a BufferHandle for `active_editor_window()`."""
-        return self.buffer(self.active_editor_window().buffer_number)
+        return self.buffer(
+            self.active_editor_window(exclude_buffers=exclude_buffers).buffer_number
+        )
 
     def visual_selection(self) -> VisualSelection | None:
         """Return the active visual selection, or last visual selection (`'<`..`'>`).

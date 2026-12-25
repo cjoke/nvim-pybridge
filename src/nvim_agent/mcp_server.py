@@ -401,6 +401,35 @@ def create_server(
         return await sessions.run(lambda a: a.open_file(path).info().to_dict())
 
     @mcp.tool()
+    async def open_buffer(
+        path: str,
+        content: str | list[str] | None = None,
+        base_dir: str | None = None,
+        reuse_editor_window: bool = True,
+        focus: bool = True,
+    ) -> dict[str, Any]:
+        """Open an existing file or create a new named buffer in memory without auto-saving.
+
+        Resolves relative paths against `base_dir` or Neovim's `getcwd()`, avoids E37
+        when the current buffer has unsaved changes, detects filetype, and optionally
+        populates `content` with an undo break.
+        """
+        def _op(a: NvimAgent) -> dict[str, Any]:
+            handle = a.open_buffer(
+                path,
+                content=content,
+                base_dir=base_dir,
+                reuse_editor_window=reuse_editor_window,
+                focus=focus,
+            )
+            info = handle.info().to_dict()
+            info["exists_on_disk"] = os.path.isfile(handle.name) if handle.name else False
+            info["saved"] = False
+            return info
+
+        return await sessions.run(_op)
+
+    @mcp.tool()
     async def save_buffer(
         buffer: int | str | None = None,
         path: str | None = None,
