@@ -1,0 +1,263 @@
+*nvim-pybridge.txt*  Bridge MCP clients & Python to live Neovim buffers
+
+==============================================================================
+CONTENTS                                              *nvim-pybridge-contents*
+
+  1. Overview ................................. |nvim-pybridge-intro|
+  2. Requirements ............................. |nvim-pybridge-requirements|
+  3. Install .................................. |nvim-pybridge-install|
+  4. Configure ................................ |nvim-pybridge-configure|
+  5. How to Use ............................... |nvim-pybridge-usage|
+  6. MCP Tools Reference ...................... |nvim-pybridge-tools|
+  7. Troubleshooting ......................... |nvim-pybridge-troubleshooting|
+
+==============================================================================
+1. OVERVIEW                                              *nvim-pybridge-intro*
+                                                              *nvim-pybridge*
+
+`nvim-pybridge` fills the gap between MCP server and client: surgical AI edits
+and live inspection on Neovim buffers via `pynvim`.
+
+It works in two ways from one repository:
+  - As a stdio MCP server (`nvim-pybridge-mcp`) for AI clients (`agy`, etc.).
+  - As a Python library (`from nvim_pybridge import NvimPyBridge`) for
+    scripts, tests, or Neovim remote plugins (e.g. `plugger.nvim`).
+
+Key guarantees:
+  - Zero-flag auto-discovery of running Neovim (no `--listen` required).
+  - Edits happen in memory with clean undo boundaries (`u` reverts cleanly).
+  - Never auto-saves to disk unless explicitly asked (`save_buffer`).
+  - Sees live state disk tools miss: unsaved buffers, visual selections,
+    registers, cursor, Treesitter, LSP diagnostics/code actions, and extmarks.
+
+==============================================================================
+2. REQUIREMENTS                                   *nvim-pybridge-requirements*
+
+  - Neovim >= 0.10    (for `vim.diff`, `vim.fn.getregion`, Treesitter, LSP)
+  - Python >= 3.11
+  - `uv` (recommended) or `pip`
+  - Python packages (installed automatically by `uv sync`):
+      - `pynvim >= 0.6.0`  (required for Python library & MCP server)
+      - `mcp >= 2.4.0`     (required for MCP stdio server)
+
+==============================================================================
+3. INSTALL                                             *nvim-pybridge-install*
+
+Standalone MCP server + Python library (recommended): >bash
+
+  git clone https://github.com/cjoke/nvim-pybridge.git
+  cd nvim-pybridge
+  uv sync
+<
+This builds `.venv/bin/nvim-pybridge-mcp` and installs `nvim_pybridge`
+editable in `.venv`. Verify with: >bash
+
+  uv run pytest -v
+<
+Into Neovim's Python 3 host (for remote plugins like `plugger.nvim`): >bash
+
+  # Find your Neovim Python 3 host binary, then install editable:
+  pip install --no-deps -e /path/to/nvim-pybridge
+<
+Load this help file inside Neovim (optional): >lua
+
+  -- lazy.nvim: makes `:help nvim-pybridge` available
+  {
+    "cjoke/nvim-pybridge",
+    build = "uv sync",
+  }
+<
+Or manually generate helptags from any cloned path: >vim
+
+  :set rtp+=/path/to/nvim-pybridge
+  :helptags /path/to/nvim-pybridge/doc
+  :help nvim-pybridge
+<
+==============================================================================
+4. CONFIGURE                                         *nvim-pybridge-configure*
+
+MCP SERVER SETUP                                           *nvim-pybridge-mcp*
+
+Register `nvim-pybridge-mcp` in your MCP client config (for example
+`~/.gemini/config/mcp_config.json`): >json
+
+  {
+    "mcpServers": {
+      "nvim-pybridge": {
+        "command": "/path/to/nvim-pybridge/.venv/bin/nvim-pybridge-mcp"
+      }
+    }
+  }
+<
+Or via `agy` CLI: >bash
+
+  # Default: safe CWD-aware auto-discovery (just start plain `nvim`)
+  agy mcp add nvim-pybridge /path/to/nvim-pybridge/.venv/bin/nvim-pybridge-mcp
+
+  # Pin a specific RPC socket (`nvim --listen /tmp/nvim.sock`)
+  agy mcp add --env NVIM_PYBRIDGE_SOCKET=/tmp/nvim.sock \
+    nvim-pybridge /path/to/nvim-pybridge/.venv/bin/nvim-pybridge-mcp
+
+  # Embedded headless Neovim (no interactive nvim required)
+  agy mcp add nvim-pybridge \
+    /path/to/nvim-pybridge/.venv/bin/nvim-pybridge-mcp -- --embed
+<
+Optional: install the workflow skill globally so your agent knows best
+practices automatically: >bash
+
+  mkdir -p ~/.gemini/config/skills
+  ln -sfn /path/to/nvim-pybridge/.agents/skills/nvim-pybridge \
+          ~/.gemini/config/skills/nvim-pybridge
+<
+CLI FLAGS & ENVIRONMENT VARIABLES                          *nvim-pybridge-env*
+
+  `--socket PATH`            Connect to an explicit Neovim RPC socket.
+  `--embed`                  Spawn a private headless `nvim --embed`.
+  `NVIM_PYBRIDGE_SOCKET`     Env var equivalent of `--socket`.
+  `NVIM_PYBRIDGE_EMBED=1`    Env var equivalent of `--embed`.
+  `NVIM`                     Set automatically inside Neovim's `:terminal`.
+
+CONNECTION RESOLUTION ORDER                         *nvim-pybridge-resolution*
+
+  1. `--embed` or `NVIM_PYBRIDGE_EMBED=1` -> private headless Neovim.
+  2. `--socket`, `NVIM_PYBRIDGE_SOCKET`, or `connect_instance(socket)`.
+  3. `$NVIM` (probed first; stale sockets safely fall through to step 4).
+  4. Safe auto-discovery of user-owned UI Neovim sockets:
+       - 1 live UI Neovim: connects transparently.
+       - Multiple UI Neovims: narrows by `cwd`/open buffers; if still
+         ambiguous, refuses to guess and asks for `list_instances` +
+         `connect_instance(socket)`.
+
+==============================================================================
+5. HOW TO USE                                            *nvim-pybridge-usage*
+
+WITH AN AI / MCP CLIENT                              *nvim-pybridge-mcp-usage*
+
+  1. Start `nvim` normally (no `--listen` flag needed).
+  2. Chat with your MCP-enabled agent (in another terminal or inside Neovim's
+     `:terminal` split).
+  3. Ask the agent to inspect unsaved buffers, visual selections, diagnostics,
+     Treesitter nodes, or apply surgical / LSP edits live in Neovim.
+  4. Review changes live (or via `diff_buffer_with_disk`), press `u` to undo,
+     or `:w` to save when happy.
+
+Tip: When chatting from `:terminal`, the agent uses `get_active_editor` so it
+targets your previous code window (`winnr('#')`) instead of the terminal.
+
+AS A PYTHON LIBRARY                               *nvim-pybridge-python-usage*
+
+Four connection constructors: >python
+
+  from nvim_pybridge import NvimPyBridge
+
+  # 1. Safe auto-discovery (connects to your running `nvim`)
+  with NvimPyBridge.auto() as bridge:
+      buf = bridge.active_editor_buffer()
+      print(buf.read_lines(0, 20))
+      print(bridge.visual_selection())
+
+  # 2. Embedded headless Neovim (ideal for automation & pytest)
+  with NvimPyBridge.embed() as bridge:
+      buf = bridge.current_buffer
+      buf.replace_lines(0, 1, ["hello world"])
+      buf.undo_break()
+      buf.set_text(0, 6, 0, 11, ["neovim"])  # ['hello neovim']
+      buf.undo()                             # ['hello world']
+
+  # 3. Explicit socket (`nvim --listen /tmp/nvim.sock`)
+  # bridge = NvimPyBridge.from_socket("/tmp/nvim.sock")
+
+  # 4. Wrap an existing `pynvim.Nvim` inside a remote plugin
+  # bridge = NvimPyBridge.from_nvim(self.nvim)
+<
+Atomic multi-buffer edits & LSP code actions: >python
+
+  with NvimPyBridge.auto() as bridge:
+      # Validate all ranges first, then apply bottom-up in memory
+      bridge.apply_edits([
+          {"buffer": "app.py", "start_row": 0, "end_row": 1,
+           "lines": ["# ok"]},
+          {"buffer": "app.py", "start_row": 3, "start_col": 0,
+           "end_row": 3, "end_col": 3, "replacement": ["def"]},
+      ])
+
+      # Query and apply an LSP quickfix in memory (undoable, never auto-saves)
+      buf = bridge.active_editor_buffer()
+      actions = buf.lsp_code_actions(row=10, col=4)
+      if actions:
+          buf.apply_lsp_code_action(row=10, col=4, index=0)
+<
+Note for `asyncio` apps: `pynvim` runs its own event loop internally. Always
+dispatch `NvimPyBridge` calls onto a dedicated single-worker
+`ThreadPoolExecutor(max_workers=1)` rather than calling it directly on an
+active `asyncio` loop thread.
+
+==============================================================================
+6. MCP TOOLS REFERENCE                                   *nvim-pybridge-tools*
+
+Connection & Windows:
+  `list_instances`          List live Neovim sockets (pid, cwd, has_ui, bufs).
+  `connect_instance`        Pin a specific socket (or null to re-discover).
+  `list_buffers`            List open buffers (number, path, ft, modified).
+  `list_windows`            List visible windows (cursor, buftype, floating).
+  `get_active_editor`       Active code window/buffer (skips `:terminal`).
+  `get_cursor_context`      Current buffer, 0-based cursor row/col, line text.
+
+Reading, Opening & Saving:
+  `read_buffer_lines`       Read 0-based `[start, end)` line slice.
+  `open_file`               Open an existing file path in Neovim.
+  `open_buffer`             Open or create a named unsaved buffer (E37-safe).
+  `save_buffer`             Write a buffer to disk (optional new path).
+
+Surgical & Atomic Edits:
+  `set_buffer_text`         Byte-exact edit (`nvim_buf_set_text`).
+  `replace_buffer_lines`    Linewise edit (`nvim_buf_set_lines`).
+  `apply_edits`             Atomic, validated multi-buffer edits in memory.
+
+Registers & Visual Selection:
+  `get_visual_selection`    Active (`v`/`V`/`<C-v>`) or last (`'<`..`'>`).
+  `get_register`            Read a Neovim register (`"`, `+`, `a`-`z`, ...).
+  `set_register`            Write text/lines into a Neovim register.
+  `yank_lines`              Yank line range into a register without moving.
+  `yank_text`               Yank byte-exact text span into a register.
+
+Search, Treesitter, Undo & Diff:
+  `search_buffer`           In-process literal search (no RPC full transfer).
+  `treesitter_query`        Run S-expression queries via Neovim Treesitter.
+  `undo_break`              Start a clean undo block before edits.
+  `get_undo_info`           Inspect buffer undo tree summary.
+  `undo` / `redo`           Undo or redo N change blocks.
+  `diff_buffer_with_disk`   Unified diff between saved file and live buffer.
+  `diff_buffers`            Unified diff between two open buffers.
+
+LSP, Diagnostics, Quickfix, Extmarks & Lua:
+  `get_diagnostics`         LSP/linter diagnostics for one or all buffers.
+  `lsp_hover`               `textDocument/hover` at 0-based `(row, col)`.
+  `lsp_definition`          `textDocument/definition` at `(row, col)`.
+  `lsp_references`          `textDocument/references` at `(row, col)`.
+  `lsp_code_actions`        List LSP quickfixes/refactors for a range.
+  `apply_lsp_code_action`   Resolve & apply an LSP code action in memory.
+  `get_quickfix`            Read Neovim's quickfix title and items.
+  `set_quickfix`            Populate Neovim's quickfix list.
+  `set_extmark`             Add inline highlights or virtual text.
+  `get_extmarks`            List extmarks in a namespace.
+  `clear_extmarks`          Clear extmarks in a namespace.
+  `exec_lua`                Execute a Lua chunk inside Neovim.
+
+==============================================================================
+7. TROUBLESHOOTING                             *nvim-pybridge-troubleshooting*
+
+  - "Multiple live Neovim instances found":
+      Call `list_instances`, then `connect_instance(socket)` — or set
+      `NVIM_PYBRIDGE_SOCKET` / `--socket`.
+  - "No interactive UI Neovim instances found":
+      Start `nvim` in a terminal, or launch with `--embed` for headless use.
+  - Stale `$NVIM` after closing a parent Neovim:
+      Automatically probed and ignored; falls back to auto-discovery.
+  - Edits to `nvim-pybridge` Python code not picked up by MCP client:
+      Restart your MCP host/language server (e.g. `agy server restart`).
+  - Full config guide (AGENTS.md, SKILL.md, Python recipes):
+      See `docs/configuration.md` in the repository.
+
+==============================================================================
+vim:tw=78:ts=8:noet:ft=help:norl:

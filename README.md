@@ -15,6 +15,7 @@
 - **LSP, Quickfix & Extmarks:** `lsp_hover()`, `lsp_definition()`, `lsp_references()`, `lsp_code_actions()`, `apply_lsp_code_action()`, `diagnostics()`, `get_quickfix()` / `set_quickfix()`, and `set_extmark()` / `get_extmarks()` / `clear_extmarks()` for inline highlights and virtual text.
 - **Lua escape hatch:** `exec_lua()` and `.raw` access to underlying `pynvim` objects.
 - **Reusable skill template:** see [templates/mcp-bridge-skill/SKILL.md](templates/mcp-bridge-skill/SKILL.md) to adapt this workflow pattern for other live-app MCP bridges.
+- **Neovim vimdoc:** see [doc/nvim-pybridge.txt](doc/nvim-pybridge.txt) (`:help nvim-pybridge`) for a concise reference of requirements, install, setup, and usage.
 - **Full configuration guide:** see [docs/configuration.md](docs/configuration.md) for configuring `AGENTS.md`, `SKILL.md`, `mcp_config.json`, and the Python client.
 
 ## Use as a Python library
