@@ -59,14 +59,26 @@ Into Neovim's Python 3 host (for remote plugins like `plugger.nvim`): >bash
   # Find your Neovim Python 3 host binary, then install editable:
   pip install --no-deps -e /path/to/nvim-pybridge
 <
-Load this help file inside Neovim (optional): >lua
+Load this help file inside Neovim via `lazy.nvim` (optional): >lua
 
-  -- lazy.nvim: makes `:help nvim-pybridge` available
-  {
-    "cjoke/nvim-pybridge",
-    build = "uv sync",
+  -- ~/.config/nvim/lua/plugins/nvim-pybridge.lua
+  -- Set IS_DEV = false to clone from GitHub; true for a local dev checkout.
+  local IS_DEV = false
+  local dev_path = vim.fn.expand("~/dev/nvim-pybridge")
+
+  return {
+    {
+      "cjoke/nvim-pybridge",
+      dir = IS_DEV and dev_path or nil,
+      name = "nvim-pybridge",
+      enabled = true,
+      build = IS_DEV and nil or "uv sync",
+    },
   }
 <
+When installed from GitHub via `lazy.nvim`, the MCP server binary lives at:
+  `~/.local/share/nvim/lazy/nvim-pybridge/.venv/bin/nvim-pybridge-mcp`
+
 Or manually generate helptags from any cloned path: >vim
 
   :set rtp+=/path/to/nvim-pybridge

@@ -10,6 +10,7 @@ This guide explains how the four pieces fit together when using `nvim-pybridge` 
 | **Skills (`SKILL.md`)** | `.agents/skills/<name>/SKILL.md` (project) or `~/.gemini/config/skills/<name>/SKILL.md` (global) | On-demand (progressive disclosure via `description`) | Step-by-step tool workflows, runbooks, best practices |
 | **MCP Server** | `~/.gemini/config/mcp_config.json` (global) or `plugins/<name>/mcp_config.json` | Spawned by `agy` server | Exposes live typed tools (`read_buffer_lines`, `set_buffer_text`, etc.) over stdio/HTTP |
 | **Python Client** | `from nvim_pybridge import NvimPyBridge` | Imported by Python scripts / plugins / tests | Direct object/module API over `pynvim` (zero MCP required) |
+| **Neovim Vimdoc (`lazy.nvim`)** | `~/.config/nvim/lua/plugins/nvim-pybridge.lua` | Neovim startup | Adds repo to `rtp`, runs `:helptags` (`:help nvim-pybridge`), and optionally builds `.venv` |
 
 ---
 
@@ -219,3 +220,50 @@ with NvimPyBridge.auto() as agent:
 ### Two important `pynvim` gotchas to remember
 1. **No `bindeval` for Vimscript `vars`:** Reading a dict/list from `agent.raw.vars["my_dict"]` returns a copy. Always reassign the whole container (`d = nvim.vars["x"]; d["k"] = "v"; nvim.vars["x"] = d`), or keep mutable state in Python / a Lua module table. *(Buffers, windows, and tabpages ARE live remote handles, so `buf.set_text(...)` / `buf[i] = ...` mutate Neovim directly.)*
 2. **Using `NvimPyBridge` inside `asyncio` apps:** `pynvim` drives its own internal `asyncio` event loop via `run_until_complete`. Never call `NvimPyBridge` directly on a running `asyncio` loop thread — dispatch calls onto a dedicated single-worker `ThreadPoolExecutor(max_workers=1)` (see `_SessionManager` in [src/nvim_pybridge/mcp_server.py](../src/nvim_pybridge/mcp_server.py)).
+
+---
+
+## 5. Configuring Neovim (`lazy.nvim` & `:help nvim-pybridge`)
+
+Adding `nvim-pybridge` as a `lazy.nvim` plugin puts its `doc/` folder on Neovim's `runtimepath` so `:help nvim-pybridge` and `:help nvim-pybridge-tools` work automatically.
+
+### Standard install (from GitHub)
+
+```lua
+-- ~/.config/nvim/lua/plugins/nvim-pybridge.lua
+return {
+  {
+    "cjoke/nvim-pybridge",
+    build = "uv sync",
+  },
+}
+```
+
+When installed by `lazy.nvim`, the MCP binary is built at:
+
+```text
+~/.local/share/nvim/lazy/nvim-pybridge/.venv/bin/nvim-pybridge-mcp
+```
+
+### Local dev + GitHub toggle (`IS_DEV`)
+
+If you develop `nvim-pybridge` locally in `~/dev/nvim-pybridge`, you can toggle cleanly between your local checkout and the GitHub release:
+
+```lua
+-- ~/.config/nvim/lua/plugins/nvim-pybridge.lua
+local IS_DEV = true
+local dev_path = vim.fn.expand("~/dev/nvim-pybridge")
+
+return {
+  {
+    "cjoke/nvim-pybridge",
+    dir = IS_DEV and dev_path or nil,
+    name = "nvim-pybridge",
+    enabled = true,
+    build = IS_DEV and nil or "uv sync",
+  },
+}
+```
+
+- **`IS_DEV = true`**: loads directly from `~/dev/nvim-pybridge` and skips rebuilding your dev `.venv`.
+- **`IS_DEV = false`**: clones `cjoke/nvim-pybridge` from GitHub, runs `uv sync`, and generates `:helptags` automatically.
