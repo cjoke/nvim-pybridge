@@ -1,6 +1,6 @@
 [project]
 name = "nvim-pybridge"
-version = "0.1.0"
+version = "0.2.0"
 description = "nvim-pybridge fills the gap through MCP server-client: AI edits on live Neovim buffers via pynvim"
 requires-python = ">=3.11"
 dependencies = [
