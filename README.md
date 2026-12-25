@@ -5,14 +5,14 @@
 ## Capabilities
 
 - **Connection modes:** safe auto-discovery of running Neovim (`auto`), explicit socket (`from_socket`), embedded headless Neovim (`embed`), or wrap an existing `pynvim.Nvim` inside a remote plugin (`from_nvim`).
-- **Surgical buffer edits:** sliced `read_lines`, `replace_lines`, byte-exact `set_text` (`nvim_buf_set_text`), `open_file`, `save`, and in-process Lua `search`.
+- **Surgical & atomic buffer edits:** sliced `read_lines`, `replace_lines`, byte-exact `set_text` (`nvim_buf_set_text`), multi-buffer atomic `apply_edits`, E37-safe `open_buffer`, `open_file`, `save`, and in-process Lua `search`.
 - **Yank & registers:** `yank_lines`, `yank_text`, `get_register`, `set_register`.
 - **Visual selection:** `visual_selection()` reads active (`v`/`V`/`<C-v>`) or last (`'<`..`'>`) visual selections via `vim.fn.getregion`.
 - **Treesitter queries:** `treesitter_query(query, lang=...)` runs S-expression queries in-process using Neovim's Treesitter engine.
 - **Undo & Redo:** `undo_break()`, `undo()`, `redo()`, `undo_info()`.
 - **Diff:** `diff_with_disk()` and `diff_buffers(a, b)` computed in-process via `vim.diff`.
 - **Windows & active editor:** `windows()` and `active_editor_window()` / `active_editor_buffer()` automatically skip `:terminal` and floating windows (resolving `winnr('#')` when chatting from Neovim's `:terminal`).
-- **LSP, Quickfix & Extmarks:** `lsp_hover()`, `lsp_definition()`, `lsp_references()`, `diagnostics()`, `get_quickfix()` / `set_quickfix()`, and `set_extmark()` / `get_extmarks()` / `clear_extmarks()` for inline highlights and virtual text.
+- **LSP, Quickfix & Extmarks:** `lsp_hover()`, `lsp_definition()`, `lsp_references()`, `lsp_code_actions()`, `apply_lsp_code_action()`, `diagnostics()`, `get_quickfix()` / `set_quickfix()`, and `set_extmark()` / `get_extmarks()` / `clear_extmarks()` for inline highlights and virtual text.
 - **Lua escape hatch:** `exec_lua()` and `.raw` access to underlying `pynvim` objects.
 - **Reusable skill template:** see [templates/mcp-bridge-skill/SKILL.md](templates/mcp-bridge-skill/SKILL.md) to adapt this workflow pattern for other live-app MCP bridges.
 - **Full configuration guide:** see [docs/configuration.md](docs/configuration.md) for configuring `AGENTS.md`, `SKILL.md`, `mcp_config.json`, and the Python client.

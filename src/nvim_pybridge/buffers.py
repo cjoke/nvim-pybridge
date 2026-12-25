@@ -236,6 +236,287 @@ local uri = ...
 return vim.uri_to_fname(uri)
 """
 
+_LUA_LSP_CODE_ACTIONS = """
+local bufnr, start_row, start_col, end_row, end_col, only_kinds, timeout_ms = ...
+if only_kinds == vim.NIL then only_kinds = nil end
+
+local clients = vim.lsp.get_clients({ bufnr = bufnr })
+if #clients == 0 then
+  return {}
+end
+
+local function collect_lsp_diagnostics()
+  local diags = {}
+  for _, d in ipairs(vim.diagnostic.get(bufnr)) do
+    local d_start = d.lnum or 0
+    local d_end = d.end_lnum or d_start
+    if d_end >= start_row and d_start <= end_row then
+      local raw_lsp = d.user_data and d.user_data.lsp or nil
+      if type(raw_lsp) == "table" then
+        diags[#diags + 1] = raw_lsp
+      else
+        diags[#diags + 1] = {
+          range = {
+            start = { line = d_start, character = d.col or 0 },
+            ["end"] = { line = d_end, character = d.end_col or (d.col or 0) },
+          },
+          severity = d.severity,
+          message = d.message or "",
+          source = d.source,
+          code = d.code,
+        }
+      end
+    end
+  end
+  return diags
+end
+
+local function request_client(client, method, params)
+  if type(client.request_sync) == "function" then
+    return client:request_sync(method, params, timeout_ms, bufnr)
+  end
+  return nil, "client does not support request_sync"
+end
+
+local context = { diagnostics = collect_lsp_diagnostics() }
+if type(only_kinds) == "table" and #only_kinds > 0 then
+  context.only = only_kinds
+end
+
+local params = {
+  textDocument = vim.lsp.util.make_text_document_params(bufnr),
+  range = {
+    start = { line = start_row, character = start_col },
+    ["end"] = { line = end_row, character = end_col },
+  },
+  context = context,
+}
+
+local out = {}
+local idx = 0
+for _, client in ipairs(clients) do
+  local supports = true
+  if type(client.supports_method) == "function" then
+    supports = client:supports_method("textDocument/codeAction", bufnr)
+  end
+  if supports then
+    local resp = request_client(client, "textDocument/codeAction", params)
+    local result = resp and resp.result or nil
+    if type(result) == "table" then
+      for _, action in ipairs(result) do
+        if type(action) == "table" then
+          out[#out + 1] = {
+            index = idx,
+            client_id = client.id,
+            client_name = client.name,
+            title = action.title or "",
+            kind = action.kind or "",
+            is_preferred = action.isPreferred == true,
+            has_edit = action.edit ~= nil,
+            has_command = action.command ~= nil,
+          }
+          idx = idx + 1
+        end
+      end
+    end
+  end
+end
+return out
+"""
+
+_LUA_APPLY_LSP_CODE_ACTION = """
+local bufnr, start_row, start_col, end_row, end_col, target_index, target_title, only_kinds, timeout_ms = ...
+if target_index == vim.NIL then target_index = nil end
+if target_title == vim.NIL then target_title = nil end
+if only_kinds == vim.NIL then only_kinds = nil end
+
+local clients = vim.lsp.get_clients({ bufnr = bufnr })
+if #clients == 0 then
+  error("No LSP clients attached to buffer " .. tostring(bufnr))
+end
+
+local function collect_lsp_diagnostics()
+  local diags = {}
+  for _, d in ipairs(vim.diagnostic.get(bufnr)) do
+    local d_start = d.lnum or 0
+    local d_end = d.end_lnum or d_start
+    if d_end >= start_row and d_start <= end_row then
+      local raw_lsp = d.user_data and d.user_data.lsp or nil
+      if type(raw_lsp) == "table" then
+        diags[#diags + 1] = raw_lsp
+      else
+        diags[#diags + 1] = {
+          range = {
+            start = { line = d_start, character = d.col or 0 },
+            ["end"] = { line = d_end, character = d.end_col or (d.col or 0) },
+          },
+          severity = d.severity,
+          message = d.message or "",
+          source = d.source,
+          code = d.code,
+        }
+      end
+    end
+  end
+  return diags
+end
+
+local context = { diagnostics = collect_lsp_diagnostics() }
+if type(only_kinds) == "table" and #only_kinds > 0 then
+  context.only = only_kinds
+end
+
+local params = {
+  textDocument = vim.lsp.util.make_text_document_params(bufnr),
+  range = {
+    start = { line = start_row, character = start_col },
+    ["end"] = { line = end_row, character = end_col },
+  },
+  context = context,
+}
+
+local candidates = {}
+local idx = 0
+for _, client in ipairs(clients) do
+  local supports = true
+  if type(client.supports_method) == "function" then
+    supports = client:supports_method("textDocument/codeAction", bufnr)
+  end
+  if supports then
+    local resp = client:request_sync("textDocument/codeAction", params, timeout_ms, bufnr)
+    local result = resp and resp.result or nil
+    if type(result) == "table" then
+      for _, action in ipairs(result) do
+        if type(action) == "table" then
+          candidates[#candidates + 1] = {
+            index = idx,
+            client = client,
+            action = action,
+          }
+          idx = idx + 1
+        end
+      end
+    end
+  end
+end
+
+if #candidates == 0 then
+  error("No LSP code actions available for the requested range.")
+end
+
+local chosen = nil
+if target_index ~= nil then
+  for _, c in ipairs(candidates) do
+    if c.index == target_index then
+      chosen = c
+      break
+    end
+  end
+  if chosen == nil then
+    error("Code action index " .. tostring(target_index) .. " out of range (0.." .. tostring(#candidates - 1) .. ").")
+  end
+elseif target_title ~= nil and target_title ~= "" then
+  local needle = string.lower(target_title)
+  for _, c in ipairs(candidates) do
+    if string.lower(c.action.title or "") == needle then
+      chosen = c
+      break
+    end
+  end
+  if chosen == nil then
+    for _, c in ipairs(candidates) do
+      if string.find(string.lower(c.action.title or ""), needle, 1, true) ~= nil then
+        chosen = c
+        break
+      end
+    end
+  end
+  if chosen == nil then
+    error("No LSP code action matching title '" .. tostring(target_title) .. "'.")
+  end
+else
+  for _, c in ipairs(candidates) do
+    if c.action.isPreferred == true then
+      chosen = c
+      break
+    end
+  end
+  if chosen == nil then
+    chosen = candidates[1]
+  end
+end
+
+local client = chosen.client
+local action = chosen.action
+
+-- Resolve lazy code action if edit is absent and server supports codeAction/resolve
+if action.edit == nil and type(client.supports_method) == "function" and client:supports_method("codeAction/resolve", bufnr) then
+  local resolved_resp = client:request_sync("codeAction/resolve", action, timeout_ms, bufnr)
+  if resolved_resp and type(resolved_resp.result) == "table" then
+    action = resolved_resp.result
+  end
+end
+
+-- Create undo break on target buffer before applying in-memory edits
+vim.api.nvim_buf_call(bufnr, function()
+  vim.cmd("let &undolevels = &undolevels")
+end)
+
+local before_ticks = {}
+for _, b in ipairs(vim.api.nvim_list_bufs()) do
+  if vim.api.nvim_buf_is_valid(b) and vim.api.nvim_buf_is_loaded(b) then
+    before_ticks[b] = vim.api.nvim_buf_get_changedtick(b)
+  end
+end
+
+if action.edit ~= nil then
+  local enc = client.offset_encoding or "utf-16"
+  vim.lsp.util.apply_workspace_edit(action.edit, enc)
+end
+
+local cmd = nil
+if type(action.command) == "table" then
+  cmd = action.command
+elseif type(action.command) == "string" then
+  -- Legacy LSP Command object returned directly instead of CodeAction
+  cmd = action
+end
+
+if cmd ~= nil then
+  if type(client.exec_cmd) == "function" then
+    client:exec_cmd(cmd, { bufnr = bufnr })
+  else
+    client:request_sync("workspace/executeCommand", cmd, timeout_ms, bufnr)
+  end
+end
+
+local modified_bufs = {}
+for _, b in ipairs(vim.api.nvim_list_bufs()) do
+  if vim.api.nvim_buf_is_valid(b) and vim.api.nvim_buf_is_loaded(b) then
+    local tick = vim.api.nvim_buf_get_changedtick(b)
+    if before_ticks[b] == nil or tick ~= before_ticks[b] then
+      modified_bufs[#modified_bufs + 1] = {
+        buffer = b,
+        name = vim.api.nvim_buf_get_name(b),
+        modified = vim.bo[b].modified == true,
+        line_count = vim.api.nvim_buf_line_count(b),
+      }
+    end
+  end
+end
+
+return {
+  applied = true,
+  index = chosen.index,
+  title = action.title or "",
+  kind = action.kind or "",
+  client_id = client.id,
+  client_name = client.name,
+  modified_buffers = modified_bufs,
+  saved = false,
+}
+"""
+
 
 @dataclass(frozen=True)
 class BufferInfo:
@@ -650,6 +931,66 @@ class BufferHandle:
             extra_params={"context": {"includeDeclaration": include_declaration}},
         )
         return self._normalize_lsp_locations(responses)
+
+    def lsp_code_actions(
+        self,
+        row: int,
+        col: int = 0,
+        *,
+        end_row: int | None = None,
+        end_col: int | None = None,
+        only: Sequence[str] | None = None,
+        timeout_ms: int = 3000,
+    ) -> list[dict[str, Any]]:
+        """List available LSP code actions (quickfixes, organize imports, refactors) for a range."""
+        e_row = row if end_row is None else end_row
+        e_col = col if end_col is None else end_col
+        only_list = list(only) if only else None
+        rows = self._nvim.exec_lua(
+            _LUA_LSP_CODE_ACTIONS,
+            self.number,
+            row,
+            col,
+            e_row,
+            e_col,
+            only_list,
+            timeout_ms,
+        )
+        return list(rows)
+
+    def apply_lsp_code_action(
+        self,
+        row: int,
+        col: int = 0,
+        *,
+        end_row: int | None = None,
+        end_col: int | None = None,
+        index: int | None = None,
+        title: str | None = None,
+        only: Sequence[str] | None = None,
+        timeout_ms: int = 3000,
+    ) -> dict[str, Any]:
+        """Resolve and apply an LSP code action in memory (undoable, never auto-saves).
+
+        Selects by 0-based `index` (from `lsp_code_actions`) or case-insensitive `title`
+        substring; if neither is given, applies the server's preferred action (or first).
+        """
+        e_row = row if end_row is None else end_row
+        e_col = col if end_col is None else end_col
+        only_list = list(only) if only else None
+        result = self._nvim.exec_lua(
+            _LUA_APPLY_LSP_CODE_ACTION,
+            self.number,
+            row,
+            col,
+            e_row,
+            e_col,
+            index,
+            title,
+            only_list,
+            timeout_ms,
+        )
+        return dict(result)
 
     def save(self, path: str | None = None) -> None:
         """Write this buffer to disk (optionally to a new `path`)."""

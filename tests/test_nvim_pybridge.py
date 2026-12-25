@@ -886,3 +886,190 @@ def test_mcp_open_buffer_creates_named_unsaved_buffer(tmp_path: Path) -> None:
             await sessions.aclose()
 
     asyncio.run(_run())
+
+
+def test_apply_edits_multi_buffer_atomic_validation_undo_and_bottom_up(
+    tmp_path: Path,
+) -> None:
+    file_a = tmp_path / "a.py"
+    file_b = tmp_path / "b.py"
+    file_a.write_text("line0\nline1\nline2\nline3\n", encoding="utf-8")
+    file_b.write_text("def old_name():\n    return 1\n", encoding="utf-8")
+
+    with NvimPyBridge.embed() as agent:
+        buf_a = agent.open_file(str(file_a))
+        agent.command("vsplit")
+        buf_b = agent.open_file(str(file_b))
+
+        # 1. Atomic rollback guarantee: if edit #2 is out of bounds, edit #1 MUST NOT apply!
+        with pytest.raises(Exception):
+            agent.apply_edits(
+                [
+                    {"buffer": buf_a.number, "start_row": 0, "end_row": 1, "lines": ["CHANGED"]},
+                    {"buffer": buf_b.number, "start_row": 0, "end_row": 99, "lines": ["BAD"]},
+                ]
+            )
+        assert buf_a.read_lines() == ["line0", "line1", "line2", "line3"]
+        assert buf_a.modified is False
+        assert buf_b.modified is False
+
+        # 2. Multi-edit same buffer (bottom-up preserves coordinates!) + second buffer text edit
+        res = agent.apply_edits(
+            [
+                {"buffer": "a.py", "start_row": 0, "end_row": 1, "lines": ["TOP_A", "TOP_B"]},
+                {"buffer": "a.py", "start_row": 3, "end_row": 4, "lines": ["BOTTOM"]},
+                {
+                    "buffer": "b.py",
+                    "start_row": 0,
+                    "start_col": 4,
+                    "end_row": 0,
+                    "end_col": 12,
+                    "replacement": ["new_name"],
+                },
+            ]
+        )
+        assert res["applied"] is True
+        assert res["edit_count"] == 3
+        assert res["buffer_count"] == 2
+        assert res["saved"] is False
+        assert buf_a.read_lines() == ["TOP_A", "TOP_B", "line1", "line2", "BOTTOM"]
+        assert buf_b.read_lines() == ["def new_name():", "    return 1"]
+        # Files on disk MUST remain untouched!
+        assert file_a.read_text(encoding="utf-8").startswith("line0\n")
+        assert "old_name" in file_b.read_text(encoding="utf-8")
+
+        # 3. Single undo on each buffer reverts the entire batch cleanly
+        buf_a.undo(1)
+        buf_b.undo(1)
+        assert buf_a.read_lines() == ["line0", "line1", "line2", "line3"]
+        assert buf_b.read_lines() == ["def old_name():", "    return 1"]
+
+
+def test_lsp_code_actions_list_resolve_and_apply_in_memory(tmp_path: Path) -> None:
+    sample = tmp_path / "fixme.py"
+    sample.write_text("import unused_mod\nx = 1\n", encoding="utf-8")
+
+    # Start an in-process mock Lua LSP server inside headless Neovim supporting
+    # textDocument/codeAction + codeAction/resolve!
+    _START_MOCK_LSP = """
+    local bufnr = ...
+    local uri = vim.uri_from_bufnr(bufnr)
+    local client_id = vim.lsp.start({
+      name = "mock_code_action_lsp",
+      cmd = function(dispatchers)
+        local closing = false
+        return {
+          request = function(method, params, callback)
+            if method == "initialize" then
+              callback(nil, {
+                capabilities = {
+                  codeActionProvider = {
+                    codeActionKinds = { "quickfix", "source.organizeImports" },
+                    resolveProvider = true,
+                  },
+                },
+              })
+              return true, 1
+            elseif method == "textDocument/codeAction" then
+              callback(nil, {
+                {
+                  title = "Remove unused import",
+                  kind = "quickfix",
+                  isPreferred = true,
+                  -- Lazy edit resolved via codeAction/resolve!
+                  data = { action_id = "remove_unused" },
+                },
+              })
+              return true, 2
+            elseif method == "codeAction/resolve" then
+              local resolved = vim.deepcopy(params)
+              resolved.edit = {
+                changes = {
+                  [uri] = {
+                    {
+                      range = {
+                        start = { line = 0, character = 0 },
+                        ["end"] = { line = 1, character = 0 },
+                      },
+                      newText = "",
+                    },
+                  },
+                },
+              }
+              callback(nil, resolved)
+              return true, 3
+            elseif method == "shutdown" then
+              callback(nil, nil)
+              return true, 4
+            end
+            callback(nil, nil)
+            return true, 5
+          end,
+          notify = function() return true end,
+          is_closing = function() return closing end,
+          terminate = function() closing = true end,
+        }
+      end,
+    }, { bufnr = bufnr })
+    vim.wait(2000, function()
+      return #vim.lsp.get_clients({ bufnr = bufnr }) > 0
+    end, 20)
+    return client_id
+    """
+
+    with NvimPyBridge.embed() as agent:
+        buf = agent.open_file(str(sample))
+        client_id = agent.exec_lua(_START_MOCK_LSP, buf.number)
+        assert client_id
+
+        actions = buf.lsp_code_actions(0, 0, only=["quickfix"])
+        assert len(actions) == 1
+        assert actions[0]["title"] == "Remove unused import"
+        assert actions[0]["kind"] == "quickfix"
+        assert actions[0]["is_preferred"] is True
+
+        applied = buf.apply_lsp_code_action(0, 0, title="unused import")
+        assert applied["applied"] is True
+        assert applied["title"] == "Remove unused import"
+        assert applied["saved"] is False
+        assert buf.read_lines() == ["x = 1"]
+        assert buf.modified is True
+        # File on disk MUST remain untouched!
+        assert "import unused_mod" in sample.read_text(encoding="utf-8")
+
+        # Single undo restores the deleted import line cleanly
+        buf.undo(1)
+        assert buf.read_lines() == ["import unused_mod", "x = 1"]
+
+
+def test_mcp_apply_edits_tool(tmp_path: Path) -> None:
+    f1 = tmp_path / "one.txt"
+    f2 = tmp_path / "two.txt"
+    f1.write_text("alpha\n", encoding="utf-8")
+    f2.write_text("beta\n", encoding="utf-8")
+
+    async def _run() -> None:
+        server, sessions = create_server(embed=True)
+        try:
+            await server.call_tool("open_file", {"path": str(f1)})
+            await server.call_tool("exec_lua", {"code": "vim.cmd('vsplit')"})
+            await server.call_tool("open_file", {"path": str(f2)})
+
+            res = _extract_mcp_result(
+                await server.call_tool(
+                    "apply_edits",
+                    {
+                        "edits": [
+                            {"buffer": "one.txt", "start_row": 0, "end_row": 1, "lines": ["ALPHA"]},
+                            {"buffer": "two.txt", "start_row": 0, "end_row": 1, "lines": ["BETA"]},
+                        ]
+                    },
+                )
+            )
+            assert res["applied"] is True
+            assert res["buffer_count"] == 2
+            assert res["saved"] is False
+        finally:
+            await sessions.aclose()
+
+    asyncio.run(_run())

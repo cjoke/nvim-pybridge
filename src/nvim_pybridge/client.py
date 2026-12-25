@@ -382,6 +382,127 @@ vim.fn.setqflist({}, action, { title = title, items = items })
 return #vim.fn.getqflist()
 """
 
+_LUA_APPLY_EDITS = """
+local edits = ...
+if type(edits) ~= "table" or #edits == 0 then
+  error("`edits` must be a non-empty list of buffer edits.")
+end
+
+-- Phase 1: Validate EVERY edit across EVERY buffer before mutating anything!
+local by_buf = {}
+local buf_order = {}
+for i, ed in ipairs(edits) do
+  local bufnr = ed.bufnr
+  if not vim.api.nvim_buf_is_valid(bufnr) or not vim.api.nvim_buf_is_loaded(bufnr) then
+    error("Edit #" .. tostring(i) .. ": buffer " .. tostring(bufnr) .. " is not valid or loaded.")
+  end
+  if not vim.bo[bufnr].modifiable then
+    error("Edit #" .. tostring(i) .. ": buffer " .. tostring(bufnr) .. " is not modifiable.")
+  end
+  local line_count = vim.api.nvim_buf_line_count(bufnr)
+  local sr = ed.start_row
+  local er = ed.end_row
+  if type(sr) ~= "number" or type(er) ~= "number" or sr < 0 or er < sr then
+    error("Edit #" .. tostring(i) .. ": invalid row range (" .. tostring(sr) .. ", " .. tostring(er) .. ").")
+  end
+  if ed.kind == "lines" then
+    if er > line_count then
+      error("Edit #" .. tostring(i) .. ": end_row " .. tostring(er) .. " exceeds line_count " .. tostring(line_count) .. ".")
+    end
+  elseif ed.kind == "text" then
+    if er >= line_count then
+      error("Edit #" .. tostring(i) .. ": end_row " .. tostring(er) .. " out of range for line_count " .. tostring(line_count) .. ".")
+    end
+    local sline = vim.api.nvim_buf_get_lines(bufnr, sr, sr + 1, false)[1] or ""
+    local eline = vim.api.nvim_buf_get_lines(bufnr, er, er + 1, false)[1] or ""
+    local sc = ed.start_col
+    local ec = ed.end_col
+    if type(sc) ~= "number" or type(ec) ~= "number" or sc < 0 or ec < 0 then
+      error("Edit #" .. tostring(i) .. ": invalid column coordinates.")
+    end
+    if sc > #sline or ec > #eline then
+      error("Edit #" .. tostring(i) .. ": byte column out of bounds for line length.")
+    end
+    if sr == er and ec < sc then
+      error("Edit #" .. tostring(i) .. ": end_col < start_col on same row.")
+    end
+  else
+    error("Edit #" .. tostring(i) .. ": unsupported edit kind '" .. tostring(ed.kind) .. "'.")
+  end
+
+  if by_buf[bufnr] == nil then
+    by_buf[bufnr] = {}
+    buf_order[#buf_order + 1] = bufnr
+  end
+  local bucket = by_buf[bufnr]
+  bucket[#bucket + 1] = { idx = i, ed = ed }
+end
+
+-- Check for overlapping ranges within the same buffer before applying
+for _, bufnr in ipairs(buf_order) do
+  local bucket = by_buf[bufnr]
+  table.sort(bucket, function(a, b)
+    if a.ed.start_row ~= b.ed.start_row then
+      return a.ed.start_row < b.ed.start_row
+    end
+    return (a.ed.start_col or 0) < (b.ed.start_col or 0)
+  end)
+  for k = 2, #bucket do
+    local prev = bucket[k - 1].ed
+    local curr = bucket[k].ed
+    if prev.kind == "lines" then
+      if curr.start_row < prev.end_row then
+        error("Overlapping edits in buffer " .. tostring(bufnr) .. " around row " .. tostring(curr.start_row) .. ".")
+      end
+    else
+      if curr.start_row < prev.end_row or (curr.start_row == prev.end_row and (curr.start_col or 0) < (prev.end_col or 0)) then
+        error("Overlapping edits in buffer " .. tostring(bufnr) .. " around row " .. tostring(curr.start_row) .. ".")
+      end
+    end
+  end
+end
+
+-- Phase 2: Atomic apply! Undo-break once per buffer, then apply in reverse order
+-- so earlier line count shifts never invalidate coordinates within the same buffer.
+local results = {}
+for _, bufnr in ipairs(buf_order) do
+  vim.api.nvim_buf_call(bufnr, function()
+    vim.cmd("let &undolevels = &undolevels")
+  end)
+  local bucket = by_buf[bufnr]
+  local min_row = nil
+  local max_row = 0
+  for k = #bucket, 1, -1 do
+    local ed = bucket[k].ed
+    local rep = ed.replacement or {}
+    if ed.kind == "lines" then
+      vim.api.nvim_buf_set_lines(bufnr, ed.start_row, ed.end_row, false, rep)
+    else
+      vim.api.nvim_buf_set_text(bufnr, ed.start_row, ed.start_col, ed.end_row, ed.end_col, rep)
+    end
+    if min_row == nil or ed.start_row < min_row then
+      min_row = ed.start_row
+    end
+    local touched_end = ed.start_row + math.max(0, #rep - 1)
+    if touched_end > max_row then
+      max_row = touched_end
+    end
+  end
+  local new_lc = vim.api.nvim_buf_line_count(bufnr)
+  results[#results + 1] = {
+    buffer = bufnr,
+    name = vim.api.nvim_buf_get_name(bufnr),
+    modified = vim.bo[bufnr].modified == true,
+    line_count = new_lc,
+    edits_applied = #bucket,
+    mark_start_row = math.min(min_row or 0, math.max(0, new_lc - 1)),
+    mark_end_row = math.min(max_row, math.max(0, new_lc - 1)),
+  }
+end
+
+return results
+"""
+
 @dataclass(frozen=True)
 class CursorContext:
     """Snapshot of the active window cursor and current line."""
@@ -768,6 +889,94 @@ class NvimPyBridge:
         """Populate Neovim's quickfix list (`action`: `'r'` replace, `'a'` append, `' '` new)."""
         count = self._nvim.exec_lua(_LUA_SET_QUICKFIX, list(items), title, action)
         return int(count)
+
+    def apply_edits(self, edits: Sequence[dict[str, Any]]) -> dict[str, Any]:
+        """Validate and apply a batch of edits across one or more buffers atomically in memory.
+
+        Each edit dict specifies:
+        - `buffer`: optional buffer number or path/suffix (defaults to current buffer)
+        - `start_row`, `end_row`: 0-based rows (`[start_row, end_row)` for `lines`,
+          inclusive for `text`)
+        - Either `lines: list[str]` (linewise replace via `nvim_buf_set_lines`)
+          OR `replacement: list[str]` with `start_col: int` and `end_col: int`
+          (byte-exact replace via `nvim_buf_set_text`).
+
+        Phase 1 resolves all buffers and validates every range (and non-overlap) before
+        mutating any buffer. Phase 2 creates one undo block per touched buffer and applies
+        edits bottom-up in a single Lua call — never auto-saving to disk.
+        """
+        if not edits:
+            raise ValueError("`edits` must be a non-empty sequence of edit dicts.")
+
+        normalized: list[dict[str, Any]] = []
+        for idx, raw in enumerate(edits, start=1):
+            if not isinstance(raw, dict):
+                raise ValueError(f"Edit #{idx} must be a dict.")
+            handle = self.buffer(raw.get("buffer"))
+            start_row = raw.get("start_row")
+            end_row = raw.get("end_row")
+            if not isinstance(start_row, int) or not isinstance(end_row, int):
+                raise ValueError(
+                    f"Edit #{idx} requires integer `start_row` and `end_row`."
+                )
+
+            if "start_col" in raw or "end_col" in raw:
+                start_col = raw.get("start_col")
+                end_col = raw.get("end_col")
+                rep = raw.get("replacement", raw.get("lines"))
+                if (
+                    not isinstance(start_col, int)
+                    or not isinstance(end_col, int)
+                    or not isinstance(rep, list)
+                ):
+                    raise ValueError(
+                        f"Edit #{idx} text edit requires integer `start_col`, `end_col`, "
+                        "and list `replacement`/`lines`."
+                    )
+                normalized.append(
+                    {
+                        "bufnr": handle.number,
+                        "kind": "text",
+                        "start_row": start_row,
+                        "start_col": start_col,
+                        "end_row": end_row,
+                        "end_col": end_col,
+                        "replacement": [str(x) for x in rep],
+                    }
+                )
+            else:
+                lines = raw.get("lines", raw.get("replacement"))
+                if not isinstance(lines, list):
+                    raise ValueError(
+                        f"Edit #{idx} line edit requires `lines` as a list of strings."
+                    )
+                normalized.append(
+                    {
+                        "bufnr": handle.number,
+                        "kind": "lines",
+                        "start_row": start_row,
+                        "end_row": end_row,
+                        "replacement": [str(x) for x in lines],
+                    }
+                )
+
+        buf_summaries = list(self._nvim.exec_lua(_LUA_APPLY_EDITS, normalized))
+        enriched: list[dict[str, Any]] = []
+        for summary in buf_summaries:
+            item = dict(summary)
+            try:
+                item["diff"] = self.buffer(int(item["buffer"])).diff_with_disk()
+            except Exception:
+                item["diff"] = ""
+            enriched.append(item)
+
+        return {
+            "applied": True,
+            "edit_count": len(normalized),
+            "buffer_count": len(enriched),
+            "buffers": enriched,
+            "saved": False,
+        }
 
     def exec_lua(self, code: str, *args: Any) -> Any:
         """Execute a Lua chunk inside Neovim and return its result."""

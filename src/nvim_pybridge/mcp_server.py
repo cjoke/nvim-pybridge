@@ -575,6 +575,63 @@ def create_server(
         )
 
     @mcp.tool()
+    async def lsp_code_actions(
+        row: int,
+        col: int = 0,
+        end_row: int | None = None,
+        end_col: int | None = None,
+        only: list[str] | None = None,
+        buffer: int | str | None = None,
+        timeout_ms: int = 3000,
+    ) -> list[dict[str, Any]]:
+        """List available LSP code actions (quickfixes, organize imports, refactors) for a range."""
+        return await sessions.run(
+            lambda a: a.buffer(buffer).lsp_code_actions(
+                row,
+                col,
+                end_row=end_row,
+                end_col=end_col,
+                only=only,
+                timeout_ms=timeout_ms,
+            )
+        )
+
+    @mcp.tool()
+    async def apply_lsp_code_action(
+        row: int,
+        col: int = 0,
+        end_row: int | None = None,
+        end_col: int | None = None,
+        index: int | None = None,
+        title: str | None = None,
+        only: list[str] | None = None,
+        buffer: int | str | None = None,
+        timeout_ms: int = 3000,
+    ) -> dict[str, Any]:
+        """Resolve and apply an LSP code action in memory (undoable, never auto-saves)."""
+        return await sessions.run(
+            lambda a: a.buffer(buffer).apply_lsp_code_action(
+                row,
+                col,
+                end_row=end_row,
+                end_col=end_col,
+                index=index,
+                title=title,
+                only=only,
+                timeout_ms=timeout_ms,
+            )
+        )
+
+    @mcp.tool()
+    async def apply_edits(edits: list[dict[str, Any]]) -> dict[str, Any]:
+        """Validate and apply a multi-buffer batch of edits atomically in memory (never auto-saves).
+
+        Each edit accepts `buffer` (number/path/suffix), `start_row`, `end_row`, and either
+        `lines` (linewise replace) or `start_col`+`end_col`+`replacement` (byte-exact replace).
+        """
+        return await sessions.run(lambda a: a.apply_edits(edits))
+
+    @mcp.tool()
     async def exec_lua(code: str, args: list[Any] | None = None) -> Any:
         """Execute a Lua chunk inside Neovim (pass optional args as `...`)."""
         return await sessions.run(lambda a: a.exec_lua(code, *(args or [])))
