@@ -29,5 +29,6 @@
 
 ## Next
 
+- [ ] Optional: add `--read-only` flag to `nvim-pybridge-mcp` to disable mutating/exec tools (`set_buffer_text`, `replace_buffer_lines`, `apply_edits`, `save_buffer`, `exec_lua`) for sandboxed or untrusted MCP clients
 - [ ] Optional: expose MCP resources (`nvim://buffers`, `nvim://buffer/{id}`) alongside tools
 - [ ] Optional: add CI workflow (`pytest`, `ruff`, `mypy`) once pushed to a git remote
