@@ -653,7 +653,7 @@ class NvimPyBridge:
         """Spawn and attach to an embedded headless Neovim instance."""
         argv = [nvim_bin, "--embed", "--headless"]
         if clean:
-            argv.extend(["-u", "NONE", "--noplugin"])
+            argv.extend(["-u", "NONE", "--noplugin", "-n", "-i", "NONE"])
         argv.extend(extra_args)
         nvim = pynvim.attach("child", argv=argv)
         return cls(nvim, owns_session=True, is_embedded=True)
