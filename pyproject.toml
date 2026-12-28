@@ -2,6 +2,9 @@
 name = "nvim-pybridge"
 version = "0.2.1"
 description = "nvim-pybridge fills the gap through MCP server-client: AI edits on live Neovim buffers via pynvim"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
     "mcp>=2.4.0",
