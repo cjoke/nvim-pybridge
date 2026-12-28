@@ -10,7 +10,7 @@ This guide explains how the four pieces fit together when using `nvim-pybridge` 
 | **Skills (`SKILL.md`)** | `.agents/skills/<name>/SKILL.md` (project) or `~/.gemini/config/skills/<name>/SKILL.md` (global) | On-demand (progressive disclosure via `description`) | Step-by-step tool workflows, runbooks, best practices |
 | **MCP Server** | `~/.gemini/config/mcp_config.json` (global) or `plugins/<name>/mcp_config.json` | Spawned by `agy` server | Exposes live typed tools (`read_buffer_lines`, `set_buffer_text`, etc.) over stdio/HTTP |
 | **Python Client** | `from nvim_pybridge import NvimPyBridge` | Imported by Python scripts / plugins / tests | Direct object/module API over `pynvim` (zero MCP required) |
-| **Neovim Vimdoc (`lazy.nvim`)** | `~/.config/nvim/lua/plugins/nvim-pybridge.lua` | Neovim startup | Adds repo to `rtp`, runs `:helptags` (`:help nvim-pybridge`), and optionally builds `.venv` |
+| **Neovim Plugin (`lazy.nvim`)** | `~/.config/nvim/lua/plugins/nvim-pybridge.lua` | Neovim startup | Adds repo to `rtp`, runs `:helptags` (`:help nvim-pybridge`), exposes `:checkhealth nvim-pybridge`, and builds `.venv` |
 
 ---
 
@@ -101,7 +101,10 @@ MCP servers are registered in:
 ### Option A: Configure via `agy mcp` CLI (recommended)
 
 ```bash
-# Default: safe CWD-aware auto-discovery (just open plain `nvim`)
+# If installed via `uv tool install git+https://github.com/cjoke/nvim-pybridge.git`:
+agy mcp add nvim-pybridge nvim-pybridge-mcp
+
+# Or from a lazy.nvim install / local clone:
 agy mcp add nvim-pybridge /home/username/dev/nvim-pybridge/.venv/bin/nvim-pybridge-mcp
 
 # Pin to a fixed socket (e.g. `nvim --listen /tmp/nvim.sock`)
@@ -265,5 +268,12 @@ return {
 }
 ```
 
-- **`IS_DEV = true`**: loads directly from `~/dev/nvim-pybridge` and skips rebuilding your dev `.venv`.
-- **`IS_DEV = false`**: clones `cjoke/nvim-pybridge` from GitHub, runs `uv sync`, and generates `:helptags` automatically.
+- **`IS_DEV = true`**: loads directly from `~/dev/nvim-pybridge` and skips rebuilding your dev `.venv`. Because `doc/tags` is gitignored and `lazy.nvim` skips install hooks for local `dir` plugins, run `:helptags ~/dev/nvim-pybridge/doc` (or `:Lazy sync`) once so `:help nvim-pybridge` resolves.
+- **`IS_DEV = false`**: clones `cjoke/nvim-pybridge` from GitHub, runs `uv sync`, and generates `:helptags` automatically on install and `:Lazy update`.
+
+### Verifying your Neovim setup
+
+Run `:checkhealth nvim-pybridge` inside Neovim to check:
+- Neovim version (`>= 0.10`) and active RPC socket (`v:servername`)
+- Vimdoc helptags (`doc/tags`)
+- `uv`, `nvim-pybridge-mcp` binary path, and `.venv` Python dependencies (`pynvim`, `mcp`)

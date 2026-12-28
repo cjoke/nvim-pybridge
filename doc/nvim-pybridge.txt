@@ -43,23 +43,7 @@ Key guarantees:
 ==============================================================================
 3. INSTALL                                             *nvim-pybridge-install*
 
-Standalone MCP server + Python library (recommended): >bash
-
-  git clone https://github.com/cjoke/nvim-pybridge.git
-  cd nvim-pybridge
-  uv sync
-<
-This builds `.venv/bin/nvim-pybridge-mcp` and installs `nvim_pybridge`
-editable in `.venv`. Verify with: >bash
-
-  uv run pytest -v
-<
-Into Neovim's Python 3 host (for remote plugins like `plugger.nvim`): >bash
-
-  # Find your Neovim Python 3 host binary, then install editable:
-  pip install --no-deps -e /path/to/nvim-pybridge
-<
-Load this help file inside Neovim via `lazy.nvim` (optional): >lua
+Option 1 — Neovim (`lazy.nvim`, recommended all-in-one): >lua
 
   -- ~/.config/nvim/lua/plugins/nvim-pybridge.lua
   -- Set IS_DEV = false to clone from GitHub; true for a local dev checkout.
@@ -76,9 +60,34 @@ Load this help file inside Neovim via `lazy.nvim` (optional): >lua
     },
   }
 <
-When installed from GitHub via `lazy.nvim`, the MCP server binary lives at:
+With `IS_DEV = false`, `lazy.nvim` runs `uv sync` and `:helptags` on install
+and `:Lazy update`. The MCP server binary is built at:
   `~/.local/share/nvim/lazy/nvim-pybridge/.venv/bin/nvim-pybridge-mcp`
 
+With `IS_DEV = true`, run `:helptags ~/dev/nvim-pybridge/doc` (or
+`:Lazy sync`) once because `doc/tags` is gitignored. Verify in Neovim: >vim
+
+  :checkhealth nvim-pybridge
+<
+Option 2 — Standalone MCP server via `uv tool` (no clone required): >bash
+
+  uv tool install git+https://github.com/cjoke/nvim-pybridge.git
+<
+This places `nvim-pybridge-mcp` on your `PATH` (upgrade with
+`uv tool upgrade nvim-pybridge`).
+
+Option 3 — Local clone (MCP server + Python library): >bash
+
+  git clone https://github.com/cjoke/nvim-pybridge.git
+  cd nvim-pybridge
+  uv sync
+  uv run pytest -v
+<
+Into Neovim's Python 3 host (for remote plugins like `plugger.nvim`): >bash
+
+  # Find your Neovim Python 3 host binary, then install editable:
+  pip install --no-deps -e /path/to/nvim-pybridge
+<
 Or manually generate helptags from any cloned path: >vim
 
   :set rtp+=/path/to/nvim-pybridge
@@ -259,6 +268,9 @@ LSP, Diagnostics, Quickfix, Extmarks & Lua:
 ==============================================================================
 7. TROUBLESHOOTING                             *nvim-pybridge-troubleshooting*
 
+  - Quick diagnostics inside Neovim:
+      Run `:checkhealth nvim-pybridge` to verify Neovim version, RPC socket,
+      helptags, `uv`, `nvim-pybridge-mcp` path, and `.venv` dependencies.
   - "Multiple live Neovim instances found":
       Call `list_instances`, then `connect_instance(socket)` — or set
       `NVIM_PYBRIDGE_SOCKET` / `--socket`.
@@ -270,6 +282,9 @@ LSP, Diagnostics, Quickfix, Extmarks & Lua:
       Restart your MCP host/language server (e.g. `agy server restart`).
   - Full config guide (AGENTS.md, SKILL.md, Python recipes):
       See `docs/configuration.md` in the repository.
+  - Support development:
+      https://buymeacoffee.com/allanolsen
+      https://paypal.me/allanolsen
 
 ==============================================================================
 vim:tw=78:ts=8:noet:ft=help:norl:

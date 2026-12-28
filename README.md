@@ -15,8 +15,53 @@
 - **LSP, Quickfix & Extmarks:** `lsp_hover()`, `lsp_definition()`, `lsp_references()`, `lsp_code_actions()`, `apply_lsp_code_action()`, `diagnostics()`, `get_quickfix()` / `set_quickfix()`, and `set_extmark()` / `get_extmarks()` / `clear_extmarks()` for inline highlights and virtual text.
 - **Lua escape hatch:** `exec_lua()` and `.raw` access to underlying `pynvim` objects.
 - **Reusable skill template:** see [templates/mcp-bridge-skill/SKILL.md](templates/mcp-bridge-skill/SKILL.md) to adapt this workflow pattern for other live-app MCP bridges.
-- **Neovim vimdoc:** see [doc/nvim-pybridge.txt](doc/nvim-pybridge.txt) (`:help nvim-pybridge`) for a concise reference of requirements, install, setup, and usage.
-- **Full configuration guide:** see [docs/configuration.md](docs/configuration.md) for configuring `AGENTS.md`, `SKILL.md`, `mcp_config.json`, and the Python client.
+- **Neovim vimdoc & healthcheck:** see [doc/nvim-pybridge.txt](doc/nvim-pybridge.txt) (`:help nvim-pybridge`) and run `:checkhealth nvim-pybridge` inside Neovim to verify your setup.
+- **Full configuration guide:** see [docs/configuration.md](docs/configuration.md) for configuring `AGENTS.md`, `SKILL.md`, `mcp_config.json`, `lazy.nvim`, and the Python client.
+
+## Installation
+
+### Option 1: Neovim (`lazy.nvim`) — Recommended all-in-one
+
+Installs the MCP server (`.venv/bin/nvim-pybridge-mcp`), `:help nvim-pybridge`, and `:checkhealth nvim-pybridge`, and keeps everything updated with `:Lazy update`:
+
+```lua
+-- ~/.config/nvim/lua/plugins/nvim-pybridge.lua
+return {
+  {
+    "cjoke/nvim-pybridge",
+    build = "uv sync",
+  },
+}
+```
+
+Then register the MCP server once (for example with `agy`):
+
+```bash
+agy mcp add nvim-pybridge ~/.local/share/nvim/lazy/nvim-pybridge/.venv/bin/nvim-pybridge-mcp
+```
+
+Verify inside Neovim with `:checkhealth nvim-pybridge` and `:help nvim-pybridge`.
+
+### Option 2: Standalone MCP server (`uv tool`)
+
+If you don't use `lazy.nvim` and just want `nvim-pybridge-mcp` on your `PATH`:
+
+```bash
+uv tool install git+https://github.com/cjoke/nvim-pybridge.git
+```
+
+Then point your MCP client at `"command": "nvim-pybridge-mcp"` (upgrade anytime with `uv tool upgrade nvim-pybridge`).
+
+### Option 3: Python library or local clone
+
+```bash
+# Add as a dependency in another Python project
+uv add git+https://github.com/cjoke/nvim-pybridge.git
+
+# Or clone locally for development
+git clone https://github.com/cjoke/nvim-pybridge.git
+cd nvim-pybridge && uv sync
+```
 
 ## Use as a Python library
 
@@ -75,3 +120,10 @@ Just start `nvim` normally (no `--listen` flag needed) and register `nvim-pybrid
 ```bash
 uv run pytest -v
 ```
+
+## Support
+
+If you find `nvim-pybridge` useful, you can support development with a coffee:
+
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-FFDD00?style=flat&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/allanolsen)
+[![Buy me a coffee (PayPal)](https://img.shields.io/badge/Buy%20me%20a%20coffee-PayPal-00457C?style=flat&logo=paypal&logoColor=white)](https://paypal.me/allanolsen)

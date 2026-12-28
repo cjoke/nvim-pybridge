@@ -1073,3 +1073,44 @@ def test_mcp_apply_edits_tool(tmp_path: Path) -> None:
             await sessions.aclose()
 
     asyncio.run(_run())
+
+
+def test_neovim_checkhealth_module() -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    with NvimPyBridge.embed() as agent:
+        report = agent.exec_lua(
+            """
+            local root = ...
+            vim.opt.rtp:append(root)
+            local events = {}
+            local orig = {
+              start = vim.health.start,
+              ok = vim.health.ok,
+              warn = vim.health.warn,
+              error = vim.health.error,
+              info = vim.health.info,
+            }
+            for kind, _ in pairs(orig) do
+              vim.health[kind] = function(msg, advice)
+                table.insert(events, { kind = kind, msg = msg, advice = advice })
+              end
+            end
+            local ok, err = pcall(function()
+              require("nvim-pybridge.health").check()
+            end)
+            for kind, fn in pairs(orig) do
+              vim.health[kind] = fn
+            end
+            assert(ok, tostring(err))
+            return events
+            """,
+            str(repo_root),
+        )
+
+    kinds = [e["kind"] for e in report]
+    msgs = [e["msg"] for e in report]
+    assert "error" not in kinds, f"Unexpected health errors: {report}"
+    assert any(e["kind"] == "start" and e["msg"] == "nvim-pybridge" for e in report)
+    assert any(e["kind"] == "ok" and "Neovim " in e["msg"] for e in report)
+    assert any(e["kind"] == "ok" and "nvim-pybridge-mcp" in e["msg"] for e in report)
+    assert any("Plugin root:" in m for m in msgs)
