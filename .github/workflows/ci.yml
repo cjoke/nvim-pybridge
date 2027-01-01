@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-build:
+    name: Test, vimdoc & build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Neovim (latest stable)
+        run: |
+          mkdir -p "$HOME/.local"
+          curl -fsSL https://github.com/neovim/neovim/releases/latest/download/nvim-linux-x86_64.tar.gz \
+            | tar -xz -C "$HOME/.local"
+          echo "$HOME/.local/nvim-linux-x86_64/bin" >> "$GITHUB_PATH"
+
+      - name: Verify Neovim version
+        run: nvim --version | head -n 3
+
+      - name: Sync Python environment
+        run: uv sync --frozen
+
+      - name: Run pytest
+        run: uv run pytest -v
+
+      - name: Validate vimdoc
+        run: |
+          nvim --headless -u NONE \
+            -c 'try | helptags doc | catch | echoerr v:exception | cquit 1 | endtry' \
+            -c 'qa!'
+          rm -f doc/tags
+
+      - name: Build wheel and sdist
+        run: uv build
